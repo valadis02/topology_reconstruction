@@ -305,8 +305,11 @@ def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0
     """Physics refinement: single switch changes, and when none helps, exchanges
     (one element in, one out) among the top candidates of each kind, as in the
     MV branch exchange. Accepted while the exact residual drops by > min_gain.
-    With p (forest probabilities), only elements with gate[0] < p < gate[1] move."""
+    With p (forest probabilities), only elements with gate[0] < p < gate[1] move.
+    FWPMAX (env, default off): a branch the classifier rates in service with p > FWPMAX is never opened."""
     st = st.copy(); V = None
+    pmax = float(os.environ.get("FWPMAX", "2"))
+    no_open = np.zeros(E, bool) if p is None else np.asarray(p) > pmax
     P = (lambda V: V) if ANG else np.abs
     free = np.ones(E, bool) if p is None else (p > gate[0]) & (p < gate[1])
 
@@ -321,7 +324,7 @@ def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0
         g = np.full(E, -np.inf)
         for k in np.where(free)[0]:
             t = st.copy(); t[k] ^= 1
-            if t[k] == 0 and not PL.connected_ok(t):
+            if t[k] == 0 and (no_open[k] or not PL.connected_ok(t)):
                 continue
             vm = flip_vm(st, V, Jinv, k, S, Vm)
             if vm is not None:
@@ -334,7 +337,7 @@ def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0
                 st = t; moved = True
         if not moved:                                   # exchanges
             adds = [k for k in np.argsort(-g) if st[k] == 0 and free[k] and np.isfinite(g[k])][:top]
-            rems = [k for k in np.argsort(-g) if st[k] == 1 and free[k] and np.isfinite(g[k])][:top]
+            rems = [k for k in np.argsort(-g) if st[k] == 1 and free[k] and not no_open[k] and np.isfinite(g[k])][:top]
             best, bt = min_gain, None
             for a_ in adds:
                 for r_ in rems:

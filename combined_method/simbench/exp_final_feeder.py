@@ -117,6 +117,15 @@ def feeder():
         print(code, flush=True)
     X = pd.DataFrame(rows)
     Kof = lambda cs: cases[cs][4]
+    if __import__("os").environ.get("CLF") == "gnn":     # graph: rows of the same customer / feeder; customer inputs
+        import clf_extra
+        bf = {}
+        for cs, (truth, doc, Pc, head, K, Vrel, lab_liu) in cases.items():
+            mv = Vrel.mean(0); rk = mv.argsort().argsort() / max(len(mv) - 1, 1); sv = Vrel.std(0); mp = Pc.mean(0)
+            bf[cs] = np.c_[rk, (mv - mv.mean()) / (mv.std() + 1e-9), sv / (sv.mean() + 1e-9), mp / (np.abs(mp).mean() + 1e-9)]
+        B = np.stack([bf[cs][i] for cs, i in zip(X.case, X.i)])
+        clf_extra.META = pd.DataFrame(B, index=X.index, columns=[f"bf_{j}" for j in range(B.shape[1])]).assign(
+            gid=X.case.values, u=["c%d" % i for i in X.i], v=["f%d" % f for f in X.f])
     PL = rf_lofo(X, ["peer_top3", "peer_mean", "doc"], "net", Kof)
     PF = rf_lofo(X, ["peer_top3", "peer_mean", "doc"] + ([] if NOHEAD else ["power_gain"]), "net", Kof, comb=True)
     PF2 = None

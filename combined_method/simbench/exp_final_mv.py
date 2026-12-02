@@ -78,6 +78,19 @@ def predict_var(X, cols):
     from sklearn.ensemble import HistGradientBoostingClassifier
     import clf_extra
     clf_extra.GROUPS = X["cfg"]                          # inner tuning folds by configuration
+    if VAR == "gnn" and os.environ.get("MVALL", "1") == "1":
+        # A network has only 16 configurations, so within-network folds leave the GNN ~12 graphs to learn from.
+        # Same test folds as M.predict (by configuration within each network); training adds the other networks.
+        from sklearn.model_selection import GroupKFold
+        p = np.zeros(len(X))
+        for n in X.net.unique():
+            sub = np.where(X.net == n)[0]
+            for tr, te in GroupKFold(4).split(sub, groups=X.cfg.iloc[sub]):
+                m_tr = (X.net != n).values.copy(); m_tr[sub[tr]] = True
+                m_te = np.zeros(len(X), bool); m_te[sub[te]] = True
+                clf = clf_extra.make(VAR).fit(X.loc[m_tr, cols], X.loc[m_tr, "label"])
+                p[m_te] = clf.predict_proba(X.loc[m_te, cols])[:, 1]
+        return p
     if VAR in clf_extra.NAMES:
         orig = M.RandomForestClassifier
         M.RandomForestClassifier = lambda **kw: clf_extra.make(VAR)
@@ -99,6 +112,25 @@ def predict_var(X, cols):
         M.RandomForestClassifier = orig
 
 
+def gnn_meta(X):
+    """Graph (candidate lines sharing a bus) and bus-level inputs for the GNN, one case at a time."""
+    import clf_extra
+    infos = {c: M.net_info(c) for c in M.MV_NETS}; rows = []
+    for cs, g in X.groupby("case"):
+        code, c_, _ = cs.split("#"); info = infos[code]
+        nodes, Vn, Pm, Qm = meas(code, info, int(c_))
+        ix = {n: k for k, n in enumerate(nodes)}; n0 = len(nodes)
+        V = np.c_[Vn.values, np.full((len(Vn), 1), np.nan)]
+        Pa = np.c_[np.asarray(Pm, float), np.full((len(Vn), 1), np.nan)]; Qa = np.c_[np.asarray(Qm, float), np.full((len(Vn), 1), np.nan)]
+        ab = [tuple(info["edges"][k]) for k in g.k]
+        ends = [(ix.get(a, n0), ix.get(b, n0)) for a, b in ab]
+        root = ix.get(info.get("root", -1), -1)
+        B = clf_extra.bus_features(V, Pa, Qa, root, ends)
+        rows.append(pd.DataFrame(B, index=g.index, columns=[f"bf_{j}" for j in range(B.shape[1])])
+                    .assign(gid=cs, u=[str(a) for a, b in ab], v=[str(b) for a, b in ab]))
+    clf_extra.META = pd.concat(rows).loc[X.index]
+
+
 def meas(code, info, c_):
     d = dict(np.load(f"{M.OUT}/{code}__{c_:02d}.npz")); nodes = [int(b) for b in d["buses"]]
     seed = zlib.crc32(f"{code}#{c_}#0".encode())
@@ -115,7 +147,7 @@ def data():
         return pickle.load(open(path, "rb"))
     if VAR and os.path.exists(f"{BASE_OUT}/data.pkl"):    # variants reuse the features; only the probabilities change
         X, ctx, P = pickle.load(open(f"{BASE_OUT}/data.pkl", "rb"))
-        if VAR in ("hgb", "logreg", "mlp", "rf300", "rfbal", "xgb_tuned", "xgb_tp", "tabfm"):
+        if VAR in ("hgb", "logreg", "mlp", "rf300", "rfbal", "xgb_tuned", "xgb_tp", "tabfm", "gnn"):
             import fe
             Xf, extra = fe.add(X, os.environ.get("FE", ""))   # feature engineering
             if os.environ.get("MVPASS2") == "1":           # second pass: residual around the first-pass topology
@@ -124,6 +156,8 @@ def data():
                 for col in PASS2:
                     Xf[col] = E[col].values
                 extra = extra + PASS2
+            if VAR == "gnn":
+                gnn_meta(Xf)
             P = dict(P, final=predict_var(Xf, FINAL + extra))
         elif VAR == "nof3":
             P = dict(P, final=M.predict(X, FINAL, "rf", "cfg"))

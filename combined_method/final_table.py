@@ -71,15 +71,18 @@ def fmt(uc, x):
 
 
 def experiments(W, clf):
-    """(use case, original, final) per-case tables; None where the run is missing."""
+    """(use case, original, final) per-case tables; None where the run is missing.
+    clf gnn is the final method (one pass); the other classifiers were run with a second pass."""
+    p2 = clf != "gnn"
+    c2, m2, f2 = ("combined_p2", "_p2", "_pass2") if p2 else ("combined", "", "")
     return [("DSO 1 LV", lv(W, "final_lv_month"), lv(W, f"final_lv_month_final_{clf}")),
             ("DSO 2 feeder", assign(W, "final_feeder_month.csv", "combined"),
-             assign(W, f"final_feeder_month_final_{clf}.csv", "combined_p2")),
+             assign(W, f"final_feeder_month_final_{clf}.csv", c2)),
             ("DSO 3 phase", assign(W, "final_phase_month.csv", "combined"),
-             assign(W, f"final_phase_month_final_{clf}.csv", "combined_p2")),
-            ("DSO 4 MV", mv(W, "final_mv85_month"), mv(W, f"final_mv85_month_{clf}_p2")),
-            ("TSO 1", fw(W, "final_fw_month", "uc1_*.json"), fw(W, f"final_fw_month_final_{clf}_pass2", "uc1_*.json")),
-            ("TSO 4", fw(W, "final_fw7_month", "res_*.json"), fw(W, f"final_fw7_month_final_{clf}_pass2", "res_*.json"))]
+             assign(W, f"final_phase_month_final_{clf}.csv", c2)),
+            ("DSO 4 MV", mv(W, "final_mv85_month"), mv(W, f"final_mv85_month_{clf}{m2}")),
+            ("TSO 1", fw(W, "final_fw_month", "uc1_*.json"), fw(W, f"final_fw_month_final_{clf}{f2}", "uc1_*.json")),
+            ("TSO 4", fw(W, "final_fw7_month", "res_*.json"), fw(W, f"final_fw7_month_final_{clf}{f2}", "res_*.json"))]
 
 
 if __name__ == "__main__":
@@ -88,7 +91,7 @@ if __name__ == "__main__":
     ap.add_argument("--clf", action="append", default=None)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
-    clfs = a.clf or ["xgb_tuned"]
+    clfs = a.clf or ["gnn"]
     rows = []
     for clf in clfs:
         for uc, o, f in experiments(a.work, clf):

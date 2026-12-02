@@ -100,6 +100,8 @@ def run(lo, hi):
     else:
         X = pd.concat([c["X"] for c in C], ignore_index=True); P = {}
         X, extra = EF.engineer(X)
+        if EF.CLF == "gnn":
+            EF.gnn_meta(C)
         for name, cols in (("final", EF.FINAL + ["conv_gain"] + extra + (["dJ2", "cg2", "dec_in"] if PASS2 else [])), ("liu", EF.LIU)):
             p = np.zeros(len(X))
             for tr, te in GroupKFold(5).split(X, groups=X.group):

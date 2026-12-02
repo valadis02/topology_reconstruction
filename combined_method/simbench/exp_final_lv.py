@@ -102,6 +102,15 @@ def probs():
     clf_extra.GROUPS = X["feeder"]                     # inner tuning folds by feeder
     import fe
     X, EXTRA = fe.add(X, os.environ.get("FE", ""))      # feature engineering for the combination's classifier
+    if CLF == "gnn":                                  # graph of the candidate lines + bus-level inputs
+        rows = []
+        for case, ix in X.groupby("case").indices.items():
+            c = C[case]; k = {n: i for i, n in enumerate(c["nodes"])}
+            ends = [(k[a], k[b]) for a, b in (tuple(e) for e in X.edge.iloc[ix])]
+            B = clf_extra.bus_features(c["V"], c["P"], c["Q"], k[c["root"]], ends)
+            rows.append(pd.DataFrame(B, index=X.index[ix], columns=[f"bf_{j}" for j in range(B.shape[1])])
+                        .assign(gid=case, u=[str(a) for a, b in ends], v=[str(b) for a, b in ends]))
+        clf_extra.META = pd.concat(rows).loc[X.index]
     P = {}
     if os.environ.get("P1_FROM"):                   # reuse a cached first pass (same classifier and features)
         P = dict(pickle.load(open(os.environ["P1_FROM"], "rb"))[1])

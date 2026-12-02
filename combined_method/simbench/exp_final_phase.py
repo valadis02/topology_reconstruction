@@ -166,6 +166,16 @@ def phase():
             lab[move] = R.argmin(1)[move]
         return lab
 
+    if os.environ.get("CLF") == "gnn":                # graph: rows of the same customer / phase; customer inputs
+        import clf_extra
+        bf = {}
+        for cs in B.case:
+            c, Zc = CASES[cs]; Vc = np.asarray(c["Vc"], float); Pc = np.real(np.asarray(c["S"]))
+            mv = Vc.mean(0); rk = mv.argsort().argsort() / max(len(mv) - 1, 1); sv = Vc.std(0); mp = Pc.mean(0)
+            bf[cs] = np.c_[rk, (mv - mv.mean()) / (mv.std() + 1e-9), sv / (sv.mean() + 1e-9), mp / (np.abs(mp).mean() + 1e-9)]
+        Bm = np.stack([bf[cs][i] for cs, i in zip(X.case, X.i)])
+        clf_extra.META = pd.DataFrame(Bm, index=X.index, columns=[f"bf_{j}" for j in range(Bm.shape[1])]).assign(
+            gid=X.case.values, u=["c%d" % i for i in X.i], v=["p%d" % p_ for p_ in X.ph])
     PL = rf_lofo(X, LIU, "feeder", lambda cs: 3); PF = rf_lofo(X, FIN, "feeder", lambda cs: 3, comb=True)
     PF2 = None
     if os.environ.get("PASS2") == "1":

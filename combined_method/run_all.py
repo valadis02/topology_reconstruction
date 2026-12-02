@@ -11,6 +11,7 @@
     python run_all.py --stage original --workers 2      # original method, the six main experiments (80%)
     python run_all.py --stage final --clf xgb_tuned     # final method (FINAL_METHOD.md), same six experiments
     python run_all.py --stage final --clf tabfm         # final method with TabFM as the classifier
+    python run_all.py --stage final --clf gnn           # final method with the graph neural network
 
 Each scenario runs in its own folder under work/ (or CM_WORK). Steps whose output
 exists are skipped, so an interrupted run can be started again. All random choices
@@ -200,10 +201,13 @@ def far_west_fast(w):
 
 
 # --------------------------------------------------------------------------------------------------
-# Final method (November 2026), the same for every use case, DSO and TSO:
-#   classifier CLF (xgb_tuned or tabfm) instead of the random forest, neighbourhood features (rel, loc where
-#   the line end-points are known), greedy refinement with no probability gate and a minimum gain of 0.1%,
-#   and a second pass (the physics features are recomputed around the first-pass estimate, then retrained).
+# Final method (December 2026), --clf gnn: a graph neural network on the candidate branches (bus-level inputs)
+#   instead of the random forest, greedy refinement with no probability gate and a minimum gain of 0.1%, one pass.
+#   Few scenarios -> more training data from the same grid: MV trained on all four networks (exp_final_mv.py),
+#   TSO 1 and TSO 4 trained together plus a second register draw per scenario (exp_tso_joint.py, exp_tso_draws.py).
+#   In transmission the refinement never opens a branch the GNN rates in service with p > 0.99 (FWPMAX).
+# Earlier variants (--clf xgb_tuned / tabfm): neighbourhood features (rel, loc), the same refinement and a second
+#   pass (the physics features are recomputed around the first-pass estimate, then retrained).
 # Compared with the original method (random forest, gate 0.05-0.95, minimum gain 1%, one pass), register 80%:
 #   DSO 1 LV, 2 feeder, 3 phase, 4 MV (all substations metered); TSO 1 and 4 on Far West with PMU angles.
 # --------------------------------------------------------------------------------------------------
@@ -225,27 +229,60 @@ def original(w):
     fw_scenario(TSO, q, cfg, w, True, DOCERR="0.20", ANGLE="0.1")
 
 
+def final_gnn(w):
+    """Final method (GNN, one pass) on the six main experiments; runs original() first if needed."""
+    original(w)
+    t, clf = "final_gnn_", "gnn"
+    xt = dict(GNN_THREADS=str(min(8, os.cpu_count() or 1)))
+    print("[final gnn] DSO use case 1 (LV)", flush=True)
+    e = env("lv_doc80", DOCERR="0.20", CANDS="all", CLF=clf, FE="", SUFFIX="_month_final_gnn", **FINAL, **xt)
+    run(["exp_final_lv.py", "0"], SB_CODE, e, t)                    # trains once
+    parallel([(["exp_final_lv.py", str(i)], SB_CODE, e, t) for i in range(1, len(LV))], w)
+    print("[final gnn] DSO use cases 2 and 3", flush=True)
+    for script in ("exp_final_feeder.py", "exp_final_phase.py"):
+        run([script], SB_CODE, env("lv_doc80", DOCERR="0.20", CLF=clf, ASSIGN_GATE="1.01", SUFFIX2="_final_gnn",
+                                   **FINAL, **xt), t)
+    print("[final gnn] DSO use case 4 (MV, trained on all four networks)", flush=True)
+    e = env("mv_doc80", DOCERR="0.20", MVSET="85", VAR=clf, FE="", OUTTAG="", MVALL="1", **FINAL, **xt)
+    run(["-c", "import sys; sys.argv=['x','summary']; import exp_final_mv as E; E.data()"], SB_CODE, e, t + "p1_")
+    parallel([(["exp_final_mv.py", str(i)], SB_CODE, e, t) for i in (0, 1, 3)] +
+             [(["exp_final_mv.py", "2", f"{lo}-{lo + 4}"], SB_CODE, e, t) for lo in (0, 4, 8, 12)], w)
+    print("[final gnn] TSO 1 and 4 (trained together, extra register draws, bound p > 0.99)", flush=True)
+    e = env(TSO, FWSTEP=1, FWHOURS=720, FWK=5, DOCERR="0.20", ANGLE="0.1", CLF=clf, FE="", OUTSFX="_final_gnn",
+            FWGLO="-1", FWGHI="2", MINGAIN="0.001", FWPMAX="0.99", DRAWS="2", GNN_THREADS="1")
+    parallel([(["exp_tso_draws.py", "build", str(a), str(a + 10)], FW_CODE, e, t) for a in range(0, 160, 10)], w)
+    run(["exp_tso_joint.py"], FW_CODE, e, t)
+    parallel([(["exp_final_fw.py", "uc1", "run", str(a), str(a + 6)], FW_CODE, e, t) for a in range(0, 96, 6)] +
+             [(["exp_final_fw7.py", "run", str(a), str(a + 6)], FW_CODE, e, t) for a in range(0, 66, 6)], w)
+    subprocess.run([sys.executable, os.path.join(HERE, "final_table.py"), "--work", WORK, "--clf", clf])
+
+
 def final(w, clf):
     """Final method with classifier clf on the six main experiments; runs original() first if needed."""
+    if clf == "gnn":
+        return final_gnn(w)
     original(w)
     t = f"final_{clf}_"
+    gnn = clf == "gnn"                      # the GNN gets bus-level inputs and its graph instead of rel / loc
+    fe_lv, fe_mv = ("", "") if gnn else ("rel,loc", "rel")
+    xt = dict(GNN_THREADS=str(min(8, os.cpu_count() or 1))) if gnn else {}
     # DSO 1: LV
     print(f"[final {clf}] DSO use case 1 (LV)", flush=True)
-    e = env("lv_doc80", DOCERR="0.20", CANDS="all", CLF=clf, FE="rel,loc", PASS2="1", SUFFIX=f"_month_final_{clf}", **FINAL)
+    e = env("lv_doc80", DOCERR="0.20", CANDS="all", CLF=clf, FE=fe_lv, PASS2="1", SUFFIX=f"_month_final_{clf}", **FINAL, **xt)
     run(["exp_final_lv.py", "0"], SB_CODE, e, t)                    # trains both passes once
     parallel([(["exp_final_lv.py", str(i)], SB_CODE, e, t) for i in range(1, len(LV))], w)
     # DSO 2 and 3 (the grid columns are not used; combined_p2 is the final method)
     print(f"[final {clf}] DSO use cases 2 and 3", flush=True)
     for script in ("exp_final_feeder.py", "exp_final_phase.py"):
         run([script], SB_CODE, env("lv_doc80", DOCERR="0.20", CLF=clf, ASSIGN_GATE="1.01", PASS2="1",
-                                   SUFFIX2=f"_final_{clf}", **FINAL), t)
+                                   SUFFIX2=f"_final_{clf}", **FINAL, **xt), t)
     # DSO 4: MV, first pass, residual around it, second pass
     print(f"[final {clf}] DSO use case 4 (MV)", flush=True)
     s = "mv_doc80"; mvo = os.path.join(WORK, s, "simbench", f"final_mv85_month_{clf}")
-    e1 = env(s, DOCERR="0.20", MVSET="85", VAR=clf, FE="rel", OUTTAG="", **FINAL)
+    e1 = env(s, DOCERR="0.20", MVSET="85", VAR=clf, FE=fe_mv, OUTTAG="", **FINAL, **xt)
     run(["-c", "import sys; sys.argv=['x','summary']; import exp_final_mv as E; E.data()"], SB_CODE, e1, t + "p1_")
-    e2 = env(s, DOCERR="0.20", MVSET="85", VAR=clf, FE="rel", OUTTAG="_p2", MVPASS2="1",
-             P1SRC=os.path.join(mvo, "data.pkl"), **FINAL)
+    e2 = env(s, DOCERR="0.20", MVSET="85", VAR=clf, FE=fe_mv, OUTTAG="_p2", MVPASS2="1",
+             P1SRC=os.path.join(mvo, "data.pkl"), **FINAL, **xt)
     parallel([(["exp_final_mv.py", "ext", str(i)], SB_CODE, e2, t) for i in range(len(MV))], w)
     run(["-c", "import sys; sys.argv=['x','summary']; import exp_final_mv as E; E.data()"], SB_CODE, e2, t + "p2_")
     parallel([(["exp_final_mv.py", str(i)], SB_CODE, e2, t) for i in (0, 1, 3)] +
@@ -253,8 +290,8 @@ def final(w, clf):
     # TSO 1 and 4: first pass, second-pass features, second pass
     for uc, script, pre, n in (("uc1", "exp_final_fw.py", ["uc1"], 96), ("uc4", "exp_final_fw7.py", [], 66)):
         print(f"[final {clf}] TSO {uc}", flush=True)
-        e = env(TSO, FWSTEP=1, FWHOURS=720, FWK=5, DOCERR="0.20", ANGLE="0.1", CLF=clf, FE="rel,loc",
-                OUTSFX=f"_final_{clf}", FWGLO="-1", FWGHI="2", MINGAIN="0.001")
+        e = env(TSO, FWSTEP=1, FWHOURS=720, FWK=5, DOCERR="0.20", ANGLE="0.1", CLF=clf, FE=fe_lv,
+                OUTSFX=f"_final_{clf}", FWGLO="-1", FWGHI="2", MINGAIN="0.001", **xt)
         run([script] + pre + ["run", "0", "0"], FW_CODE, e, t)
         parallel([([script] + pre + ["pass2", str(a), str(a + 6)], FW_CODE, e, t) for a in range(0, n, 6)], w)
         e2 = dict(e, PASS2="1")
@@ -298,7 +335,7 @@ if __name__ == "__main__":
     ap.add_argument("--stage", required=True, choices=["lv", "lv_realistic", "selftrain", "mv", "far_west",
                                                        "far_west_fast", "collect", "tables", "original", "final"])
     ap.add_argument("--workers", type=int, default=2)
-    ap.add_argument("--clf", default="xgb_tuned", choices=["xgb_tuned", "tabfm"], help="classifier of the final method")
+    ap.add_argument("--clf", default="xgb_tuned", choices=["xgb_tuned", "tabfm", "gnn"], help="classifier of the final method")
     a = ap.parse_args()
     if a.stage == "final":
         final(a.workers, a.clf)

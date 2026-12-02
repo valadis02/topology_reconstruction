@@ -39,6 +39,18 @@ def make_clf(name, X=None):
     return clf_extra.make(CLF)
 
 
+def gnn_meta(C):
+    """Graph (branches sharing a bus) and bus-level inputs for the GNN; rows in the order of concat(c["X"])."""
+    import clf_extra
+    rows = []
+    for n, c in enumerate(C):
+        S = np.asarray(c["S"]); Va = c.get("Va")
+        B = clf_extra.bus_features(c["Vm"], np.real(S), np.imag(S), F.REF, list(zip(F.FI, F.TI)), Va=Va)
+        rows.append(pd.DataFrame(B, columns=[f"bf_{j}" for j in range(B.shape[1])])
+                    .assign(gid=n, u=[str(a) for a in F.FI], v=[str(b) for b in F.TI]))
+    clf_extra.META = pd.concat(rows, ignore_index=True)
+
+
 def engineer(X):
     """Feature engineering (FE env, e.g. rel,loc): end-points of every branch for the local features."""
     import fe
@@ -120,6 +132,8 @@ def probs(proto, C):
         return pickle.load(open(path, "rb"))
     X = pd.concat([c["X"] for c in C], ignore_index=True)
     X, extra = engineer(X)
+    if CLF == "gnn":
+        gnn_meta(C)
     P = {}
     for name, cols in (("final", FINAL + extra + (P2COLS if PASS2 else [])), ("liu", LIU)):
         p = np.zeros(len(X))

@@ -1,4 +1,33 @@
-# Final method (November 2026)
+# Final method (December 2026): graph neural network
+
+One method with the same settings for every use case, DSO and TSO. Run it with `python run_all.py --stage final --clf gnn`.
+
+| Step | Original combined method | Final method |
+|---|---|---|
+| Classifier | random forest, 100 trees | **graph neural network** on the candidate branches (`simbench/clf_extra.py`, `GNNClf`): branches that share a bus exchange messages, sum + mean aggregation, 4 residual layers of 96 units, 4 seeds, 250 epochs |
+| Features | Liu's features + residual | + **bus-level inputs** of both ends of every branch: mean-voltage rank and gap, voltage spread, mean P and Q, root flag (and angles in transmission) |
+| Physics refinement | greedy, only lines with probability 0.05–0.95, change kept if the residual drops by more than 1% | greedy over **all** lines, change kept if the residual drops by more than **0.1%**; in transmission a branch the GNN rates in service with p > 0.99 is never opened (`FWPMAX`) |
+| Passes | one | **one** (a second pass does not help the GNN) |
+| Training data | other feeders / configurations | the same, and where a use case has few scenarios also the other scenarios of the same grid: MV on all four networks (`MVALL`), TSO 1 and TSO 4 together with a second register draw per scenario for training only (`far_west/exp_tso_joint.py`, `far_west/exp_tso_draws.py`) |
+
+The test case is never seen in training: leave-one-feeder-out in LV, held-out configurations in MV and transmission (all draws of a test scenario stay out).
+
+## Results (register 80% correct, one month)
+
+| Use case | Metric | Register | Original (RF, 1 pass) | Final, GNN |
+|---|---|---|---|---|
+| DSO 1 · LV topology | % lines in the correct state | 79.8 | 95.1 | **99.0** (42 of 72 cases exact) |
+| DSO 2 · customer → feeder | % customers correct | 79.1 | 94.2 | **95.5** |
+| DSO 3 · customer → phase | % customers correct | 79.1 | 98.9 | **99.3** |
+| DSO 4 · MV open points | % open points found · false openings | 81.5 | 95.0 · 28 | **97.0 · 16** |
+| TSO 1 · 20% of statuses wrong | % correct · out of service found · false "out" | 79.6 | 99.53 · 102/138 · 11 | **99.78 · 125/138 · 9** |
+| TSO 4 · 1 of 5 outages on the wrong branch | % out of service found · false "out" | 80.0 · 62 | 89.0 · 20 | **93.2 · 13** (without the extra draws) |
+
+These numbers come from separate runs (DSO 1 and 4 on a 2-core cloud machine, the rest on the laptop); the clean run of `run_all.py --stage final --clf gnn` on one machine replaces them.
+
+---
+
+# Earlier variant (November 2026): XGBoost / TabFM, two passes
 
 One method with the same settings for every use case, DSO and TSO. It changes three things in the combined method of [`METHOD.md`](METHOD.md); Variance-Distance Spanning Tree, the physics residual, Liu's features and the decoding into a valid topology stay as they are.
 
