@@ -1,6 +1,6 @@
 """TSO 1 and TSO 4 checks for the review (final GNN method).
 
-  python run_tso_review.py A [workers]   refinement only, on the GNN probabilities of an earlier final run:
+  python run_tso_review.py A [workers] [old suffix]   refinement only, on the GNN probabilities of an earlier final run:
                                          J before/after each move on the same hours (SAMEHOURS=1), and how
                                          the search ends (moves, iteration limit). Minutes to a few hours.
   python run_tso_review.py B [workers]   full: new cases with dJ on the same hours (SAMEHOURS_FEAT=1),
@@ -20,8 +20,9 @@ import final_table as FT
 
 mode = sys.argv[1].upper() if len(sys.argv) > 1 else "A"
 w = int(sys.argv[2]) if len(sys.argv) > 2 else 4
+OLDSFX = sys.argv[3] if len(sys.argv) > 3 else "_final_gnn"    # folder suffix of the earlier final run
 FWD = os.path.join(R.WORK, R.TSO, "far_west")
-OLD1, OLD4 = os.path.join(FWD, "final_fw_month_final_gnn"), os.path.join(FWD, "final_fw7_month_final_gnn")
+OLD1, OLD4 = os.path.join(FWD, "final_fw_month" + OLDSFX), os.path.join(FWD, "final_fw7_month" + OLDSFX)
 GNN = dict(FWSTEP=1, FWHOURS=720, FWK=5, DOCERR="0.20", ANGLE="0.1", CLF="gnn", FE="", FWGLO="-1", FWGHI="2",
            MINGAIN="0.001", FWPMAX="0.99", DRAWS="2", GNN_THREADS="1")
 
@@ -68,7 +69,7 @@ def search_stats(folder, pat):
 
 
 print("\n=== TSO, old (earlier final run) vs new ===")
-for uc, old, new, pat in (("TSO 1", "final_fw_month_final_gnn", new1, "uc1_*.json"), ("TSO 4", "final_fw7_month_final_gnn", new4, "res_*.json")):
+for uc, old, new, pat in (("TSO 1", "final_fw_month" + OLDSFX, new1, "uc1_*.json"), ("TSO 4", "final_fw7_month" + OLDSFX, new4, "res_*.json")):
     FT.TSO = R.TSO; xo = FT.fw(R.WORK, old, pat)
     FT.TSO = scen; xn = FT.fw(R.WORK, new, pat)
     print(f"{uc}  old: {FT.fmt(uc, xo)}   new: {FT.fmt(uc, xn)}")
