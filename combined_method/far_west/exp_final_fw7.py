@@ -63,7 +63,8 @@ def build(lo, hi):
                 t = doc.copy(); t[hide] = 1; t[wrong] = 0
                 if PL.connected_ok(t):
                     doc = t; break
-        X = F.features(doc, Vm, S, Va)
+        doc, unk = F.hide_states(doc, f"fw7{tid}#{j}")
+        X = F.features(doc, Vm, S, Va, unk=unk)
         for k, v in EF.extra_features(Vm, Va).items():
             X[k] = v
         X["dJ"] = np.clip(np.nan_to_num(X["dJ"], nan=0.0, posinf=1.0, neginf=-10.0), -10, 1)
@@ -118,8 +119,9 @@ def run(lo, hi):
         sub = slice(None, None, 3)                      # search on every third hour (speed)
         va = None if c.get("Va") is None else c["Va"][sub]
         comb = F.refine(dec, c["S"][sub], c["Vm"][sub], p=P["final"][n], gate=EF.GATE, top=0, max_iter=6, Va=va, min_gain=EF.MINGAIN)
+        search = dict(F.refine.last)                     # moves and limit of the combined search
         ours = F.refine(c["doc"], c["S"][sub], c["Vm"][sub], top=0, max_iter=6, Va=va)
-        json.dump(dict(truth=c["truth"].tolist(), doc=c["doc"].tolist(), liu_only=liu.tolist(),
+        json.dump(dict(search=search, truth=c["truth"].tolist(), doc=c["doc"].tolist(), liu_only=liu.tolist(),
                        variance_distance_spanning_tree=c["X"]["kruskal_a" if F.ANG else "kruskal_in"].values.astype(int).tolist(),
                        vdst_voltage=c["X"]["kruskal_in"].values.astype(int).tolist(),
                        ours_only=ours.tolist(), combined_steps_1_3=dec.tolist(), combined=comb.tolist()),

@@ -39,6 +39,18 @@ def opens(G, tg, cands):
     return len(to & po), len(po - to), len(to - po)
 
 
+def corrections(G, doc, tg, cands):
+    """Per candidate element: register wrong and corrected / register wrong and left wrong /
+    register right and changed to wrong (the method's own errors)."""
+    on_t = {frozenset(e) for e in tg.edges()}; on_d = {frozenset(e) for e in doc.edges()}
+    on_p = {frozenset(e) for e in G.edges()}
+    wrong = {e for e in cands if (e in on_d) != (e in on_t)}
+    right = set(cands) - wrong
+    fixed = sum((e in on_p) == (e in on_t) for e in wrong)
+    broken = sum((e in on_p) != (e in on_t) for e in right)
+    return len(wrong), fixed, len(right), broken
+
+
 def share(G, tg):
     m = evaluate(G, tg)
     return min(m["precision"], m["recall"])
@@ -159,7 +171,8 @@ def refine(G, cands, c, p=None, min_gain=float(os.environ.get("MINGAIN", "0.01")
     sv = sigmas(c, cur)
     J = lambda es: L.resid_J(L.zred(nodes, es, c["par"], c["med"], root), c["P"], c["Q"], c["V"], None, sv, 1.0)
     J0 = J(cur)
-    for _ in range(max_iter):
+    moves, stopped = 0, "threshold"
+    for it in range(max_iter):
         T = nx.Graph(); T.add_nodes_from(nodes); T.add_edges_from(map(tuple, cur))
         ncomp = nx.number_connected_components(T)
         best = (min_gain, None)
@@ -194,8 +207,11 @@ def refine(G, cands, c, p=None, min_gain=float(os.environ.get("MINGAIN", "0.01")
             break
         e, f = best[1]
         cur = (cur | ({e} if e else set())) - ({f} if f else set())
-        J0 = J(cur)
+        J0 = J(cur); moves += 1
+    else:
+        stopped = "limit"                                # the iteration limit, not the threshold, ended the search
     H = nx.Graph(); H.add_nodes_from(nodes); H.add_edges_from(map(tuple, cur))
+    H.graph.update(moves=moves, stopped=stopped)
     return H
 
 
@@ -232,6 +248,11 @@ if __name__ == "__main__":
         r["combined"] = share(Gc, c["tg"]); res["combined_steps_1_3"] = Gd; res["combined"] = Gc
         for m, Gm in res.items():                       # second metric: open lines found / false alarms / missed
             r[f"{m}__open_tp"], r[f"{m}__open_fp"], r[f"{m}__open_fn"] = opens(Gm, c["tg"], cands)
+        r["combined__reg_wrong"], r["combined__fixed"], r["combined__reg_right"], r["combined__broken"] = \
+            corrections(Gc, c["doc"], c["tg"], cands)
+        r["combined__moves"], r["combined__limit"] = Gc.graph["moves"], int(Gc.graph["stopped"] == "limit")
+        r["combined__final_edges"] = ";".join("-".join(map(str, sorted(e))) for e in sorted(
+            (tuple(sorted(x)) for x in Gc.edges())))      # final topology, for any later per-element metric
         rows.append(r)
     pd.DataFrame(rows).to_csv(f"{OUT}/res_{arg}.csv", index=False)
     print(code, "done", flush=True)

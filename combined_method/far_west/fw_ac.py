@@ -221,6 +221,18 @@ def _islands(status):
     return [np.array(sorted(c)) for c in nx.connected_components(G)]
 
 
+SAMEHOURS = os.environ.get("SAMEHOURS", "1") == "1"            # search: J before/after a move on the same hours
+SAMEHOURS_FEAT = os.environ.get("SAMEHOURS_FEAT", "1") == "1"  # features (dJ): same; changing it needs new cases + training
+
+
+def rel_gain(J0, Vref, Vt, Vm, conv, ct, Va, st0, st1, P, same=True):
+    """(J(before) - J(after)) / J(before), both over the hours where both power flows converged."""
+    m = conv & ct
+    if same and not np.array_equal(m, conv):
+        J0 = resid(P(Vref), Vm, m, Va=Va, st=st0)
+    return (J0 - resid(P(Vt), Vm, m, Va=Va, st=st1)) / J0
+
+
 def resid(pred, Vm, mask=None, s=SV, Va=None, st=None):
     """Residual of the |V| fluctuations; with angles (pred complex, Va given) plus the
     angle residual, offsets removed per island and per meter."""
@@ -274,7 +286,19 @@ def measurements(d, rng):
     return Vm[:, AREA], S[:, AREA], Va
 
 
-def features(doc, Vm, S, Va=None):
+def hide_states(doc, key):
+    """UNKNOWN (env, share of branches): the register gives no state for these branches.
+    They are taken as in service for the residual's reference model; their 'doc' input becomes 0.5."""
+    share = float(os.environ.get("UNKNOWN", "0"))
+    if share <= 0:
+        return doc, None
+    m = np.zeros(E, bool)
+    m[np.random.default_rng(zlib.crc32(("unk" + key).encode())).choice(E, size=int(round(share * E)), replace=False)] = True
+    doc = doc.copy(); doc[m] = 1
+    return doc, m
+
+
+def features(doc, Vm, S, Va=None, unk=None):
     dv = Vm[:, FI] - Vm[:, TI]
     if MONTH:                                          # physics residual on every third hour of the month (speed)
         Vm, S = Vm[::3], S[::3]
@@ -292,13 +316,16 @@ def features(doc, Vm, S, Va=None):
             t = base.copy(); t[k] = 1
             Vt, _, ct = solve(t, S, Vm, V0=V, inverse=False)
             cg[k] = ct.mean() - conv.mean()
-            return (J0 - resid(P(Vt), Vm, conv & ct, Va=Va, st=t)) / J0
+            return rel_gain(J0, V, Vt, Vm, conv, ct, Va, base, t, P, SAMEHOURS_FEAT)
         vm = flip_vm(base, V, Jinv, k, S, Vm)
         t = base.copy(); t[k] ^= 1
         return -1.0 if vm is None else (J0 - resid(vm, Vm, conv, Va=Va, st=t)) / J0
     dJ = np.array([gain(k) for k in range(E)])
-    return pd.DataFrame({"log_var_dist": np.log10(dv.std(0) + 1e-12), "dJ": dJ, "doc": doc, "conv_gain": cg,
-                         "base_in": base, "doc_solvable": int((base == doc).all())})
+    X = pd.DataFrame({"log_var_dist": np.log10(dv.std(0) + 1e-12), "dJ": dJ, "doc": doc.astype(float), "conv_gain": cg,
+                      "base_in": base, "doc_solvable": int((base == doc).all())})
+    if unk is not None:
+        X.loc[unk, "doc"] = 0.5
+    return X
 
 
 def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0, Va=None):
@@ -317,9 +344,12 @@ def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0
         Vt, _, ct = solve(t, S, Vm, V0=V, inverse=False)
         if ct[conv].mean() < 0.95:
             return -np.inf
-        return (J0 - resid(P(Vt), Vm, conv & ct, Va=Va, st=t)) / J0
+        return rel_gain(J0, V, Vt, Vm, conv, ct, Va, st, t, P, SAMEHOURS)
 
-    for _ in range(max_iter):
+    refine.last = dict(moves=0, limit=0)               # how the search ended (iteration limit or threshold)
+    for it in range(max_iter):
+        if it == max_iter - 1:
+            refine.last["limit"] = 1                    # provisional: cleared below if this last pass moves nothing
         V, Jinv, conv = solve(st, S, Vm, V0=V); J0 = resid(P(V), Vm, conv, Va=Va, st=st)
         g = np.full(E, -np.inf)
         for k in np.where(free)[0]:
@@ -334,7 +364,7 @@ def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0
         if g[k] > min_gain:
             t = st.copy(); t[k] ^= 1
             if exact_gain(t, J0, conv, V) > min_gain:
-                st = t; moved = True
+                st = t; moved = True; refine.last["moves"] += 1
         if not moved:                                   # exchanges
             adds = [k for k in np.argsort(-g) if st[k] == 0 and free[k] and np.isfinite(g[k])][:top]
             rems = [k for k in np.argsort(-g) if st[k] == 1 and free[k] and not no_open[k] and np.isfinite(g[k])][:top]
@@ -348,8 +378,10 @@ def refine(st, S, Vm, min_gain=0.01, max_iter=15, p=None, gate=(0.2, 0.8), top=0
                     if gg > best:
                         best, bt = gg, t
             if bt is None:
+                if it == max_iter - 1:
+                    refine.last["limit"] = 0            # the threshold stopped it on the last pass
                 break
-            st = bt
+            st = bt; refine.last["moves"] += 1
     return st
 
 
@@ -424,7 +456,8 @@ def build(proto, lo, hi):
             doc = truth.copy(); k = rng.choice(E, size=int(round(float(os.environ.get('DOCERR', '0.20')) * E)), replace=False); doc[k] = 1 - doc[k]
         else:
             doc = np.ones(E, int)
-        X = features(doc, Vm, S, Va); X["truth"] = truth; X["group"] = tid; X["case"] = f"{tid}#{j}"
+        doc, unk = hide_states(doc, f"{proto}{tid}#{j}")
+        X = features(doc, Vm, S, Va, unk=unk); X["truth"] = truth; X["group"] = tid; X["case"] = f"{tid}#{j}"
         pickle.dump(dict(X=X, Vm=Vm, S=S, Va=Va, truth=truth, doc=doc), open(path, "wb"))
 
 

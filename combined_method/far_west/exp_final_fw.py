@@ -165,9 +165,10 @@ def run(proto, lo, hi):
         sub = slice(None, None, 3)                      # search on every third hour (speed)
         va = None if c.get("Va") is None else c["Va"][sub]
         comb = F.refine(dec, c["S"][sub], c["Vm"][sub], p=P["final"][n], gate=GATE, top=0, Va=va, min_gain=MINGAIN)
+        search = dict(F.refine.last)                     # moves and limit of the combined search
         ours = F.refine(base, c["S"][sub], c["Vm"][sub], max_iter=6, top=0, Va=va)
         vdst = c["X"]["kruskal_a" if F.ANG else "kruskal_in"].values.astype(int)
-        json.dump(dict(case=c["X"].case.iloc[0], truth=c["truth"].tolist(), doc=c["doc"].tolist(),
+        json.dump(dict(search=search, case=c["X"].case.iloc[0], truth=c["truth"].tolist(), doc=c["doc"].tolist(),
                        liu_only=liu.tolist(), ours_only=ours.tolist(), combined_steps_1_3=dec.tolist(),
                        variance_distance_spanning_tree=vdst.tolist(),
                        vdst_voltage=c["X"]["kruskal_in"].values.astype(int).tolist(),

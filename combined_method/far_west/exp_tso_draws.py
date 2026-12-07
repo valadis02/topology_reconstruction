@@ -52,7 +52,8 @@ def build_uc1(tid, j):
     Vm, S, Va = F.measurements(d, rng)
     doc = truth.copy(); k = rng.choice(F.E, size=int(round(float(os.environ.get("DOCERR", "0.20")) * F.E)), replace=False)
     doc[k] = 1 - doc[k]
-    X = F.features(doc, Vm, S, Va); X["truth"] = truth; X["group"] = "uc1:" + str(tid); X["case"] = f"{tid}#{j}"
+    doc, unk = F.hide_states(doc, f"uc1{tid}#{j}")
+    X = F.features(doc, Vm, S, Va, unk=unk); X["truth"] = truth; X["group"] = "uc1:" + str(tid); X["case"] = f"{tid}#{j}"
     return dict(X=finish(X, Vm, Va), Vm=Vm, S=S, Va=Va, truth=truth, doc=doc)
 
 
@@ -71,7 +72,8 @@ def build_fw7(n, j):
             t = doc.copy(); t[hide] = 1; t[wrong] = 0
             if PL.connected_ok(t):
                 doc = t; break
-    X = F.features(doc, Vm, S, Va); X["truth"] = truth; X["group"] = tid; X["case"] = f"{tid}#{j}"
+    doc, unk = F.hide_states(doc, f"fw7{tid}#{j}")
+    X = F.features(doc, Vm, S, Va, unk=unk); X["truth"] = truth; X["group"] = tid; X["case"] = f"{tid}#{j}"
     return dict(X=finish(X, Vm, Va), Vm=Vm, S=S, Va=Va, truth=truth, doc=doc)
 
 

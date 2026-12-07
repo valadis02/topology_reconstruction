@@ -114,6 +114,23 @@ def case_features(code, net, tg, d, seed, meters, par0=None):
                 par = wrong_lengths(par, LEN_SHARE, LEN_ERR, seed + 300)
     else:                # errors + as many correctly documented decoys
         cands = errors.possible_connections(tg, doc, seed=seed + 100)
+    # MISSLIST: a share of the real lines that the register omits is also absent from the list of
+    # physically existing connections (the method can never use them)
+    miss = float(__import__('os').environ.get('MISSLIST', '0'))
+    if miss > 0:
+        rngm = np.random.default_rng(seed + 500)
+        undoc = sorted(({frozenset(e) for e in tg.edges()} - {frozenset(e) for e in doc.edges()}),
+                       key=lambda e: tuple(sorted(e)))
+        k = int(round(miss * len(undoc)))
+        if k:
+            cands = cands - {undoc[i] for i in rngm.choice(len(undoc), size=k, replace=False)}
+    # UNKNOWN: the register gives no state for a share of the candidate lines
+    unk_share = float(__import__('os').environ.get('UNKNOWN', '0'))
+    unknown = set()
+    if unk_share > 0:
+        rngu = np.random.default_rng(seed + 600)
+        cl0 = sorted(cands, key=lambda e: tuple(sorted(e)))
+        unknown = {cl0[i] for i in rngu.choice(len(cl0), size=int(round(unk_share * len(cl0))), replace=False)}
     Vdf = pd.DataFrame(d["V"], columns=nodes); Adf = pd.DataFrame(d["A"], columns=nodes)
     Vn, An = add_meter_noise(Vdf, Adf, meters, seed=seed)
     rng = np.random.default_rng(seed + 1000)
@@ -131,6 +148,16 @@ def case_features(code, net, tg, d, seed, meters, par0=None):
     dfix = np.median([Dm[idx[a], idx[b]] for a, b in map(tuple, fixed or cands)])
     base_e = {frozenset(e) for e in base.topology.edges()}
     true_e = {frozenset(e) for e in tg.edges()}
+    doc_true = doc_e
+    if unknown:   # reference topology for the residual: known in-service lines, completed by Kruskal on D
+        doc_e = {e for e in doc_true if e not in unknown}
+        uf = nx.utils.UnionFind(nodes)
+        for a, b in map(tuple, doc_e):
+            uf.union(a, b)
+        for e in sorted(unknown, key=lambda e: Dm[idx[tuple(e)[0]], idx[tuple(e)[1]]]):
+            a, b = tuple(e)
+            if uf[a] != uf[b]:
+                uf.union(a, b); doc_e = doc_e | {e}
 
     J0 = resid_J(zred(nodes, doc_e, par, med, root), P, Q, Vm, Va, sv, sa)
     cl = sorted(cands, key=lambda e: tuple(sorted(e)))
@@ -140,7 +167,8 @@ def case_features(code, net, tg, d, seed, meters, par0=None):
         flipped = doc_e ^ {e}
         J1 = resid_J(zred(nodes, flipped, par, med, root), P, Q, Vm, Va, sv, sa)
         rows.append(dict(edge=e, log_dist=np.log10(dist[k] / dfix), dist_rank=(dist < dist[k]).mean(),
-                         kruskal_in=int(e in base_e), doc=int(e in doc_e), dJ=(J0 - J1) / J0,
+                         kruskal_in=int(e in base_e),
+                         doc=(0.5 if e in unknown else int(e in doc_true)), dJ=(J0 - J1) / J0,
                          label=int(e in true_e)))
     X = pd.DataFrame(rows)
     X["feeder"] = code; X["case"] = f"{code}#{seed}"
