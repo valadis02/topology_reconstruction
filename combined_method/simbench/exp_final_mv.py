@@ -134,9 +134,7 @@ def gnn_meta(X):
 def meas(code, info, c_):
     d = dict(np.load(f"{M.OUT}/{code}__{c_:02d}.npz")); nodes = [int(b) for b in d["buses"]]
     seed = zlib.crc32(f"{code}#{c_}#0".encode())
-    Vn, An = add_meter_noise(pd.DataFrame(d["V"], columns=nodes), pd.DataFrame(d["A"], columns=nodes), METERS, seed=seed)
-    rng = np.random.default_rng(seed + 1)
-    P = d["P"] * (1 + rng.normal(0, 0.01, d["P"].shape)); Q = d["Q"] * (1 + rng.normal(0, 0.01, d["Q"].shape))
+    Vn, An, P, Q = M.noisy_meas(d, nodes, METERS, seed)
     Vm, P, Q = M.partial(code, info, nodes, Vn.values, P, Q, seed)
     return nodes, pd.DataFrame(Vm, columns=nodes), P, Q
 

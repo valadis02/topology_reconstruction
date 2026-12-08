@@ -33,7 +33,8 @@ import pipeline as PL  # noqa: E402  (decode, connectivity, CAND, INSIDE)
 
 DATA = FW_DATA + "/"
 FW = list(range(1001, 1092)); POS = {b: i for i, b in enumerate(FW)}
-N = len(FW); SV = 0.0025
+import meas_cfg as MC  # noqa: E402  (SIGV, SIGPQ; defaults = main experiments)
+N = len(FW); SV = MC.SIGV
 SA = float(os.environ.get("ANGLE", "0"))            # PMU angle noise in degrees; 0 = no angle measurement
 ANG = SA > 0
 SAR = np.deg2rad(SA) if ANG else 1.0
@@ -73,6 +74,42 @@ _fi = np.array([POS[r.f] for r in INSIDE.itertuples()]); _ti = np.array([POS[r.t
 # buses with no in-area branch (1044, 1091: tie lines only) carry no topology information -> left out
 AREA = np.array(sorted(set(_fi) | set(_ti))); NEW = {b: q for q, b in enumerate(AREA)}
 FI = np.array([NEW[i] for i in _fi]); TI = np.array([NEW[i] for i in _ti]); REF = NEW[REF]; N = len(AREA)
+FWMETER = float(os.environ.get("FWMETER", "1"))   # share of the area buses with |V|, angle and P, Q meters (final_method)
+
+
+def _metering():
+    """FWMETER < 1: a fixed set of metered buses (the reference bus and the boundary buses of the tie lines always).
+    An unmetered bus has no voltage or angle in the residual (BUSMASK); for the variance distance it takes the
+    measurement of the nearest metered bus (PROXY), and its injection is a pseudo-measurement."""
+    if FWMETER >= 1:
+        return None, None
+    always = {REF} | {NEW[b] for b in np.atleast_1d(TIEBUS).ravel().tolist() if b in NEW}
+    pool = [k for k in range(N) if k not in always]
+    met = set(np.random.default_rng(31337).choice(pool, size=int(round(FWMETER * len(pool))), replace=False).tolist()) | always
+    mask = np.array([k in met for k in range(N)])
+    adj = {k: set() for k in range(N)}
+    for a, b in zip(FI, TI):
+        adj[int(a)].add(int(b)); adj[int(b)].add(int(a))
+    proxy = np.arange(N)
+    for k in range(N):
+        if mask[k]:
+            continue
+        seen, frontier = {k}, [k]
+        while frontier and not mask[proxy[k]]:
+            nxt = []
+            for u in frontier:
+                for v in sorted(adj[u]):
+                    if v not in seen:
+                        seen.add(v); nxt.append(v)
+                        if mask[v] and not mask[proxy[k]]:
+                            proxy[k] = v
+            frontier = nxt
+        if not mask[proxy[k]]:
+            proxy[k] = REF
+    return mask, proxy
+
+
+BUSMASK, PROXY = _metering()
 
 
 def ybus(status):
@@ -246,12 +283,18 @@ def resid(pred, Vm, mask=None, s=SV, Va=None, st=None):
         if Va is not None:
             Va = Va[mask]
     r = Vm - pred
+    if BUSMASK is not None:                            # partial metering: unmetered buses carry no residual
+        r = r[:, BUSMASK]
     r = r - r.mean(1, keepdims=True); r = r - r.mean(0, keepdims=True)
     J = ((r / s) ** 2).sum()
     if th is not None and Va is not None:
         ra = Va - th
         for c in (_islands(st) if st is not None else [np.arange(N)]):
-            ra[:, c] -= ra[:, c].mean(1, keepdims=True)    # each island has its own angle reference
+            cm = c if BUSMASK is None else np.asarray(c)[BUSMASK[np.asarray(c)]]
+            if len(cm):
+                ra[:, c] -= ra[:, cm].mean(1, keepdims=True)   # each island has its own angle reference
+        if BUSMASK is not None:
+            ra = ra[:, BUSMASK]
         ra = ra - ra.mean(0, keepdims=True)
         J += ((ra / SAR) ** 2).sum()
     return J
@@ -274,7 +317,7 @@ def measurements(d, rng):
     if FWSUB > 1:
         d = {k: (v[::FWSUB] if k in ("V", "A", "Pinj", "Ftie", "Qinj", "Qtie") else v) for k, v in d.items()}
     Vm = d["V"] + rng.normal(0, SV, d["V"].shape)
-    noisy = lambda x: x * (1 + rng.normal(0, 0.01, x.shape)) + rng.normal(0, 0.1, x.shape)
+    noisy = lambda x: x * (1 + rng.normal(0, MC.SIGPQ, x.shape)) + rng.normal(0, 0.1, x.shape)
     P, Q, Ft, Qt = noisy(d["Pinj"]), noisy(d["Qinj"]), noisy(d["Ftie"]), noisy(d["Qtie"])
     S = (P + 1j * Q) / 100.0
     np.add.at(S.T, TIEBUS, -(Ft + 1j * Qt).T / 100.0)          # flow leaving the area = load at boundary bus
@@ -283,7 +326,18 @@ def measurements(d, rng):
         rng_a = np.random.default_rng(zlib.crc32(np.ascontiguousarray(d["A"]).tobytes()))   # own stream: V, P, Q noise and
         Va = np.deg2rad(d["A"] + rng_a.normal(0, SA, d["A"].shape))[:, AREA]                 # documentation stay as without angles
         Va = Va - Va[:, [REF]]
-    return Vm[:, AREA], S[:, AREA], Va
+    Vm, S = Vm[:, AREA], S[:, AREA]
+    if BUSMASK is not None:                                     # partial metering: proxies and pseudo-measurements
+        rp = np.random.default_rng(zlib.crc32(np.ascontiguousarray(Vm[:5]).tobytes()))
+        ld = [k for k in range(N) if BUSMASK[k] and abs(S[:, k].real.mean()) > 1e-3]
+        prof = np.mean([S[:, k].real / S[:, k].real.mean() for k in ld], 0) if ld else np.ones(len(S))
+        Vm, S = Vm.copy(), S.copy()
+        for k in np.where(~BUSMASK)[0]:
+            S[:, k] = S[:, k].mean() * prof
+            Vm[:, k] = Vm[:, PROXY[k]] + rp.normal(0, SV, len(Vm))
+            if Va is not None:
+                Va[:, k] = Va[:, PROXY[k]] + rp.normal(0, np.deg2rad(SA), len(Va))
+    return Vm, S, Va
 
 
 def hide_states(doc, key):

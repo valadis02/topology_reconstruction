@@ -25,6 +25,7 @@ sys.path.insert(0, TOPO)
 from topology import errors, evaluate, variance_distance_spanning_tree  # noqa: E402
 from topology.data import topology_of, add_meter_noise, SIMBENCH_FEEDERS  # noqa: E402
 from topology.distance import electrical_distance  # noqa: E402
+import meas_cfg as MC  # noqa: E402  (SIGV, SIGPQ, DWIN; defaults = main experiments)
 
 Z_BASE = 0.4 ** 2 / 1.0
 import os as _os
@@ -60,6 +61,8 @@ def zred(nodes, edges, par, med, ref):
 
 DOCERR = float(__import__('os').environ.get('DOCERR', '0.20'))   # share of wrong documentation (0.20 = 80% correct)
 TDM = False          # True: residual of the fluctuations (per-meter time mean removed too)
+MASK = None          # metered buses of the current case (LVMETER); None = every bus metered
+LVMETER = __import__('os').environ.get('LVMETER', '')   # '' all buses | 'cust' customers only | share of customers, e.g. 0.75
 
 
 def resid_J(Z, P, Q, Vm, Va, sv, sa):
@@ -69,6 +72,8 @@ def resid_J(Z, P, Q, Vm, Va, sv, sa):
         if meas is None:
             continue
         r = meas - pred
+        if MASK is not None:                            # partial metering: unmetered buses carry no residual
+            r = r[:, MASK]
         r = r - r.mean(1, keepdims=True)
         if TDM:
             r = r - r.mean(0, keepdims=True)
@@ -98,6 +103,40 @@ def wrong_lengths(par, share, err, seed):
         f = 1 + rng.choice([-1, 1]) * rng.uniform(*err)
         out[keys[i]] = (par[keys[i]][0] * f, par[keys[i]][1] * f)
     return out
+
+
+def lv_partial(net, nodes, root, doc, Vm, P, Q, seed):
+    """LVMETER: which buses have a meter. Junction buses (no customer) have no meter but carry no injection, so their
+    P = Q = 0 is known; unmetered customers get pseudo-measurements (their mean consumption times the mean profile of
+    the metered customers). An unmetered bus has no voltage in the residual (MASK); for the variance distance and the
+    correlations it takes the voltage of the nearest metered bus in the register, with its own meter noise."""
+    if not LVMETER:
+        return Vm, P, Q, None
+    cust = (set(int(b) for b in net.load.bus) | set(int(b) for b in net.sgen.bus)) - {root}
+    ci = [k for k, n in enumerate(nodes) if n in cust]
+    rng = np.random.default_rng(seed + 700)
+    if LVMETER == "cust":
+        met_c = set(ci)
+    else:
+        met_c = set(rng.choice(ci, size=int(round(float(LVMETER) * len(ci))), replace=False).tolist())
+    met = np.array([(k in met_c) or nodes[k] == root for k in range(len(nodes))])
+    Vm, P, Q = Vm.copy(), P.copy(), Q.copy()
+    mc = [k for k in met_c if abs(P[:, k].mean()) > 1e-9]
+    prof = np.mean([P[:, k] / P[:, k].mean() for k in mc], 0) if mc else np.ones(len(P))
+    profq = np.mean([Q[:, k] / Q[:, k].mean() for k in mc if abs(Q[:, k].mean()) > 1e-9] or [np.ones(len(Q))], 0)
+    for k in ci:
+        if k not in met_c:
+            P[:, k] = P[:, k].mean() * prof; Q[:, k] = Q[:, k].mean() * profq
+    G = nx.Graph(); G.add_nodes_from(nodes); G.add_edges_from(doc.edges())
+    metn = {nodes[k] for k in range(len(nodes)) if met[k]}; pos = {n: k for k, n in enumerate(nodes)}
+    for k, n in enumerate(nodes):
+        if met[k]:
+            continue
+        dist = nx.single_source_shortest_path_length(G, n)
+        near = [(dd, m) for m, dd in dist.items() if m in metn]
+        proxy = min(near)[1] if near else root
+        Vm[:, k] = Vm[:, pos[proxy]] + rng.normal(0, MC.SIGV, len(Vm))
+    return Vm, P, Q, met
 
 
 def case_features(code, net, tg, d, seed, meters, par0=None):
@@ -131,17 +170,22 @@ def case_features(code, net, tg, d, seed, meters, par0=None):
         rngu = np.random.default_rng(seed + 600)
         cl0 = sorted(cands, key=lambda e: tuple(sorted(e)))
         unknown = {cl0[i] for i in rngu.choice(len(cl0), size=int(round(unk_share * len(cl0))), replace=False)}
+    global MASK
     Vdf = pd.DataFrame(d["V"], columns=nodes); Adf = pd.DataFrame(d["A"], columns=nodes)
     Vn, An = add_meter_noise(Vdf, Adf, meters, seed=seed)
+    if MC.SIGV_SET:                                   # voltage noise of another accuracy class (same random stream)
+        Vn = Vdf + np.random.default_rng(seed).normal(0, MC.SIGV, size=Vdf.shape)
     rng = np.random.default_rng(seed + 1000)
-    P = d["P"] * (1 + rng.normal(0, 0.01, d["P"].shape))
-    Q = d["Q"] * (1 + rng.normal(0, 0.01, d["Q"].shape))
+    P = d["P"] * (1 + rng.normal(0, MC.SIGPQ, d["P"].shape))
+    Q = d["Q"] * (1 + rng.normal(0, MC.SIGPQ, d["Q"].shape))
     Vm = Vn.values
+    Vm, P, Q, MASK = lv_partial(net, nodes, root, doc, Vm, P, Q, seed)
+    Vn = pd.DataFrame(Vm, columns=nodes)
     Va = np.deg2rad(An.values) if An is not None else None
     sv, sa = (0.0025, np.deg2rad(0.01))
 
-    base = variance_distance_spanning_tree(Vn, doc, nodes, An, possible_connections=cands)
-    Dm, dn = electrical_distance((An if An is not None else Vn)[nodes], 15)
+    base = variance_distance_spanning_tree(Vn, doc, nodes, An, possible_connections=cands, smooth_window=MC.DWIN)
+    Dm, dn = electrical_distance((An if An is not None else Vn)[nodes], MC.DWIN)
     idx = {n: k for k, n in enumerate(dn)}
     doc_e = {frozenset(e) for e in doc.edges()}
     fixed = [e for e in doc_e if e not in cands]
@@ -173,7 +217,7 @@ def case_features(code, net, tg, d, seed, meters, par0=None):
     X = pd.DataFrame(rows)
     X["feeder"] = code; X["case"] = f"{code}#{seed}"
     ctx = dict(nodes=nodes, fixed=fixed, tg=tg, doc=doc, base=base.topology, cands=cands,
-               V=Vm, P=P, Q=Q, par=par, med=med, root=root)
+               V=Vm, P=P, Q=Q, par=par, med=med, root=root, mask=MASK)
     return X, ctx
 
 

@@ -34,6 +34,18 @@ from mv_sim import MV_NETS, OUT, mv_model  # noqa: E402
 from topology import variance_distance_spanning_tree  # noqa: E402
 from topology.data import add_meter_noise  # noqa: E402
 from topology.distance import electrical_distance  # noqa: E402
+import meas_cfg as MC  # noqa: E402  (SIGV, SIGPQ, DWIN; defaults = main experiments)
+
+
+def noisy_meas(d, nodes, meters, seed):
+    """Meter noise of a case (the same random streams as before; SIGV / SIGPQ change only the levels)."""
+    Vdf = pd.DataFrame(d["V"], columns=nodes)
+    Vn, An = add_meter_noise(Vdf, pd.DataFrame(d["A"], columns=nodes), meters, seed=seed)
+    if MC.SIGV_SET:
+        Vn = Vdf + np.random.default_rng(seed).normal(0, MC.SIGV, size=Vdf.shape)
+    rng = np.random.default_rng(seed + 1)
+    P = d["P"] * (1 + rng.normal(0, MC.SIGPQ, d["P"].shape)); Q = d["Q"] * (1 + rng.normal(0, MC.SIGPQ, d["Q"].shape))
+    return Vn, An, P, Q
 
 Z_BASE = 20.0 ** 2 / 1.0
 import os as _os
@@ -115,7 +127,7 @@ def partial(code, info, nodes, V, P, Q, seed):
             continue
         dist = nx.single_source_shortest_path_length(G, n)
         proxy = min((d, m) for m, d in dist.items() if m in metn)[1] if any(m in metn for m in dist) else n
-        V[:, k] = V[:, nodes.index(proxy)] + rng.normal(0, 0.0025, len(V))   # no own meter: neighbour's voltage
+        V[:, k] = V[:, nodes.index(proxy)] + rng.normal(0, MC.SIGV, len(V))   # no own meter: neighbour's voltage
         P[:, k] = pP.get(n, np.zeros(len(P))); Q[:, k] = pQ.get(n, np.zeros(len(Q)))
     MASK = np.array([k in met for k in range(len(nodes))])
     return V, P, Q
@@ -247,9 +259,7 @@ def case(code, info, c, j, meters):
     d = dict(np.load(f"{OUT}/{code}__{c:02d}.npz")); nodes = [int(b) for b in d["buses"]]
     truth = d["status"]; doc = info["normal"]
     seed = zlib.crc32(f"{code}#{c}#{j}".encode())
-    Vn, An = add_meter_noise(pd.DataFrame(d["V"], columns=nodes), pd.DataFrame(d["A"], columns=nodes), meters, seed=seed)
-    rng = np.random.default_rng(seed + 1)
-    P = d["P"] * (1 + rng.normal(0, 0.01, d["P"].shape)); Q = d["Q"] * (1 + rng.normal(0, 0.01, d["Q"].shape))
+    Vn, An, P, Q = noisy_meas(d, nodes, meters, seed)
     Vm, P, Q = partial(code, info, nodes, Vn.values, P, Q, seed)
     Vn = pd.DataFrame(Vm, columns=nodes)
     Va = np.deg2rad(An.values) if An is not None else None
@@ -257,9 +267,10 @@ def case(code, info, c, j, meters):
     nodes, Vm, Va, P, Q = augment(info, nodes, Vm, Va, P, Q)
     E = info["edges"]; cand = info["cand"]
     docG = graph_of(nodes, info, doc)
-    base = variance_distance_spanning_tree(Vn, graph_of(nodes_m, info, doc), nodes_m, An, possible_connections=[E[k] for k in cand])
+    base = variance_distance_spanning_tree(Vn, graph_of(nodes_m, info, doc), nodes_m, An, possible_connections=[E[k] for k in cand],
+                                           smooth_window=MC.DWIN)
     base_e = {frozenset(e) for e in base.topology.edges()}
-    Dm, dn = electrical_distance((An if An is not None else Vn)[nodes_m], 15)
+    Dm, dn = electrical_distance((An if An is not None else Vn)[nodes_m], MC.DWIN)
     ix = {n: k for k, n in enumerate(dn)}
     dist = np.array([Dm[ix[a], ix[b]] for a, b in (tuple(E[k]) for k in cand)])
     fixed = [e for e in {frozenset(e) for e in docG.edges()} if e not in {E[k] for k in cand}]

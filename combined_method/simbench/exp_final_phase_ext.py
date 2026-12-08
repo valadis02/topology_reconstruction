@@ -85,6 +85,8 @@ def features(c, Zc, lab):
     dV = np.diff(c["Vc"], axis=0); dS = np.diff(c["Vs"], axis=0)
     Cs = corr(dV, dS)                                             # customer x phase
     Cc = corr(dV, dV); np.fill_diagonal(Cc, np.nan)
+    unk = np.asarray(lab) < 0                                     # no recorded phase: provisional label = the phase of
+    lab0, lab = np.asarray(lab), np.where(unk, Cs.argmax(1), lab)  # the most correlated substation voltage; doc input -1
     R = physics_resid(c, Zc, lab)
     rows = []
     for i in range(len(lab)):
@@ -94,7 +96,7 @@ def features(c, Zc, lab):
             rows.append(dict(i=i, ph=ph, sub_corr=Cs[i, ph], sub_rank=(Cs[i] > Cs[i, ph]).sum(),
                              peer_top3=np.nanmean(cc[:3]), peer_mean=np.nanmean(cc),
                              resid=np.log10(R[i, ph] / R[i].min()), resid_rank=(R[i] < R[i, ph]).sum(),
-                             doc=int(lab[i] == ph)))
+                             doc=(-1 if unk[i] else int(lab0[i] == ph))))
     return pd.DataFrame(rows), Cs, Cc, R
 
 
@@ -118,7 +120,7 @@ def cases():
             case = f"{code}#{seed}"
             X["case"] = case; X["feeder"] = code; X["label"] = (c["truth"][X.i] == X.ph).astype(int).values
             rows.append(X); base.append(dict(case=case)); CASES[case] = (c, Zc)
-            LIU_LAB[case] = LC.phase(c["Vc"], c["doc"], groups, keep)
+            LIU_LAB[case] = LC.phase(c["Vc"], c["doc"], groups, keep) if (c["doc"] >= 0).all() else c["doc"]
         print(code, len(cust), "customers", flush=True)
     return pd.concat(rows, ignore_index=True), pd.DataFrame(base)
 
@@ -198,6 +200,13 @@ def phase():
     if os.environ.get("NOCACHE") != "1":
         export_cache(X)
     PL = rf_lofo(X, LIU, "feeder", lambda cs: 3); PF = rf_lofo(X, FIN, "feeder", lambda cs: 3)
+    if float(os.environ.get("UNKNOWN", "0")) > 0:          # final_method scenario: cache + the original combination only
+        rows = []
+        for cs in B.case:
+            c, Zc = CASES[cs]; t = c["truth"]; dec = PF[cs].argmax(1); known = c["doc"] >= 0
+            rows.append(dict(case=cs, documented=(c["doc"] == t).mean(), documented_known=(c["doc"] == t)[known].mean(),
+                             combined_steps_1_3=(dec == t).mean(), combined=(refine(c, Zc, dec, PF[cs].max(1) < GATE_HI) == t).mean()))
+        return pd.DataFrame(rows)
     rows = []
     DEC = {}                                               # per-customer decisions of the original method (metrics)
     for cs in B.case:

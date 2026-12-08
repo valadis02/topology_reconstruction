@@ -28,6 +28,8 @@ DOCERR = float(__import__('os').environ.get('DOCERR', '0.20'))   # share of wron
 MISSING = __import__('os').environ.get('DOCMODE') == 'missing'   # labels unknown (-1) instead of wrong
 NOHEAD = __import__('os').environ.get('NOHEAD') == '1'   # no per-feeder measurement at the LV substation
 GATE_HI = float(__import__('os').environ.get('ASSIGN_GATE', '0.95'))   # 1.01 = refine every customer
+UNKNOWN = float(__import__('os').environ.get('UNKNOWN', '0'))   # share of customers with no recorded feeder (final_method)
+import meas_cfg as MC  # noqa: E402  (SIGV, SIGPQ; defaults = main experiments)
 
 
 def vt_assign(V, doc, k=5, known=None):
@@ -127,14 +129,17 @@ def feeder():
         for seed in range(12):
             rng = np.random.default_rng(seed)
             loss = rng.uniform(0.01, 0.03, K)
-            head = np.stack([Pt[:, truth == f].sum(1) for f in range(K)], 1) * (1 + loss) * (1 + rng.normal(0, 0.01, (len(Pt), K)))
-            Pc = Pt * (1 + rng.normal(0, 0.01, Pt.shape))
-            V = d["V"][:, ci] + rng.normal(0, 0.0025, (len(Pt), len(ci)))
-            Vs = d["V"][:, [ri]] + rng.normal(0, 0.0025, (len(Pt), 1))
+            head = np.stack([Pt[:, truth == f].sum(1) for f in range(K)], 1) * (1 + loss) * (1 + rng.normal(0, MC.SIGPQ, (len(Pt), K)))
+            Pc = Pt * (1 + rng.normal(0, MC.SIGPQ, Pt.shape))
+            V = d["V"][:, ci] + rng.normal(0, MC.SIGV, (len(Pt), len(ci)))
+            Vs = d["V"][:, [ri]] + rng.normal(0, MC.SIGV, (len(Pt), 1))
             VV[f"{code}#{seed}"] = (V.astype(np.float32), Vs.astype(np.float32))
             doc = truth.copy(); flip = rng.choice(len(doc), size=max(1, round(DOCERR * len(doc))), replace=False)
             for i in flip:
                 doc[i] = -1 if MISSING else rng.choice([f for f in range(K) if f != truth[i]])
+            if UNKNOWN > 0:                                    # no feeder recorded (independent of the errors)
+                ru = np.random.default_rng(seed + 600)
+                doc[ru.choice(len(doc), size=int(round(UNKNOWN * len(doc))), replace=False)] = -1
             C = corr(np.diff(pd.DataFrame(V - Vs).rolling(15, center=True, min_periods=1).mean().values, axis=0))
             Cs[f"{code}#{seed}"] = C
             R = head - np.stack([Pc[:, doc == f].sum(1) for f in range(K)], 1); J = (R ** 2).sum()
@@ -151,7 +156,7 @@ def feeder():
                     rows.append(dict(i=i, f=f, case=f"{code}#{seed}", net=code, peer_top3=np.nanmean(cc[:3]),
                                      peer_mean=np.nanmean(cc), power_gain=g, doc=(-1 if a < 0 else int(a == f)), label=int(truth[i] == f)))
             cases[f"{code}#{seed}"] = (truth, doc, Pc, head, K, V - Vs,
-                                         LC.user_feeder_knn(V, doc, K, keep) if MISSING else LC.user_feeder(V, doc, K, keep))
+                                         LC.user_feeder_knn(V, doc, K, keep) if (MISSING or (doc < 0).any()) else LC.user_feeder(V, doc, K, keep))
         print(code, flush=True)
     X = pd.DataFrame(rows)
     Kof = lambda cs: cases[cs][4]
@@ -170,6 +175,14 @@ def feeder():
         pickle.dump(dict(X=X, Cs=Cs, VV=VV,
                          cases={cs: (v[0], v[1], v[2].astype(np.float32), v[3].astype(np.float32), v[4]) for cs, v in cases.items()}),
                     open(f"{SB_WORK}/uc2_cache{sfx}.pkl", "wb"))
+    if UNKNOWN > 0:                                        # final_method scenario: cache + the original combination only
+        out = []
+        for cs, (truth, doc, Pc, head, K, Vrel, lab_liu) in cases.items():
+            dec = PF[cs].argmax(1); known = doc >= 0
+            comb = correct(Pc, head, dec, K, PF[cs].max(1) < GATE_HI)
+            out.append(dict(case=cs, documented=(doc == truth).mean(), documented_known=(doc == truth)[known].mean(),
+                            combined_steps_1_3=(dec == truth).mean(), combined=(comb == truth).mean()))
+        return pd.DataFrame(out)
     out = []
     DEC = {}                                               # per-customer decisions of the original method (metrics)
     for cs, (truth, doc, Pc, head, K, Vrel, lab_liu) in cases.items():

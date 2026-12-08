@@ -80,7 +80,9 @@ def pass2_features(proto, lo, hi):
                           cg2=X2["conv_gain"].values, dec_in=dec)).to_pickle(path)
 
 
-def smooth(a, w=4):                                  # ~4 hours, as 15 x 15 min in LV
+def smooth(a, w=None):                               # ~4 hours, as 15 x 15 min in LV (DWIN_FW)
+    import meas_cfg as MC
+    w = MC.DWIN_FW if w is None else w
     return pd.DataFrame(a).rolling(w, center=True, min_periods=1).mean().values
 
 

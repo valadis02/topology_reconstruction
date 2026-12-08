@@ -28,7 +28,9 @@ BASE = ["log_dist", "dist_rank", "kruskal_in", "doc", "dJ"]
 NEW = ["log_corr", "log_dist_noPV", "log_corr_noPV"]
 
 
-def smooth(a, w=15):
+def smooth(a, w=None):
+    import meas_cfg as MC
+    w = MC.DWIN if w is None else w
     return pd.DataFrame(a).rolling(w, center=True, min_periods=1).mean().values
 
 
@@ -55,9 +57,11 @@ def add_features(meters):
         d = cache[code]; nodes = list(d["buses"]); idx = {n: k for k, n in enumerate(nodes)}
         Vn, An = add_meter_noise(pd.DataFrame(d["V"], columns=nodes), pd.DataFrame(d["A"], columns=nodes),
                                  meters, seed=seed)                    # identical noise to the main run
+        c = C[case]
+        if An is None and "V" in c and "mask" in c:                   # cases of the final_method experiments: the
+            Vn = pd.DataFrame(c["V"], columns=nodes)                   # measured voltages of the case (noise, meters)
         M = smooth((An if An is not None else Vn).values)
         mask = d["P"].sum(1) < 0                                       # PV below load
-        c = C[case]
         fixed = [tuple(e) for e in c["fixed"]]
         cand = [tuple(e) for e in X.edge.iloc[ix]]
         pf = [(idx[a], idx[b]) for a, b in fixed]; pc = [(idx[a], idx[b]) for a, b in cand]

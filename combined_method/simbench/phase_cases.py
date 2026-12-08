@@ -20,7 +20,9 @@ from topology.data import SIMBENCH_FEEDERS  # noqa: E402
 
 DOCERR = float(__import__('os').environ.get('DOCERR', '0.20'))   # share of wrong documentation (0.20 = 80% correct)
 SEEDS = range(12)
-SV = 0.0025
+import meas_cfg as MC  # noqa: E402  (SIGV, SIGPQ; defaults = main experiments)
+SV = MC.SIGV
+UNKNOWN = float(__import__('os').environ.get('UNKNOWN', '0'))   # share of customers with no recorded phase (final_method)
 
 
 def make_case(f, d, cust, seed):
@@ -35,9 +37,12 @@ def make_case(f, d, cust, seed):
     V = np.abs(f.solve(S))
     Vc = V[:, [f.idx[b] for b in cust], truth] + rng.normal(0, SV, (len(V), len(cust)))
     Vs = V[:, 0, :] + rng.normal(0, SV, (len(V), 3))
-    Sm = Sc.real * (1 + rng.normal(0, 0.01, Sc.shape)) + 1j * Sc.imag * (1 + rng.normal(0, 0.01, Sc.shape))
+    Sm = Sc.real * (1 + rng.normal(0, MC.SIGPQ, Sc.shape)) + 1j * Sc.imag * (1 + rng.normal(0, MC.SIGPQ, Sc.shape))
     doc = truth.copy()
     flip = rng.choice(len(cust), size=max(1, round(DOCERR * len(cust))), replace=False)
     for i in flip:
         doc[i] = (truth[i] + rng.integers(1, 3)) % 3
+    if UNKNOWN > 0:                                       # no phase recorded (independent of the errors)
+        ru = np.random.default_rng(zlib.crc32(f"unk{seed}".encode()) + len(cust))
+        doc[ru.choice(len(cust), size=int(round(UNKNOWN * len(cust))), replace=False)] = -1
     return dict(truth=truth, doc=doc, Vc=Vc, Vs=Vs, S=Sm, S_true=Sc)
