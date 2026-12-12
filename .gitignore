@@ -8,3 +8,4 @@ combined_method/far_west/data/ts/
 combined_method/work_personalized/
 uc3_siamese_method/work/
 final_method/logs/
+final_method/run_log*.txt
