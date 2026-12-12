@@ -6,7 +6,8 @@ part = 0 .. config.PARTS[use case] - 1 (cases are split as index % parts). The j
 scenario (data.scenario_env); started from a shell, it sets that environment itself.
 Variants (config.VARIANTS): the refinement of the method ("final", Section 3.4 of the paper), the refinement of the
 combined method ("original"), the sensitivity settings and "oracle" (the refinement started from the true topology,
-plus the change of the residual when each element of the true topology is flipped: the identifiability check).
+plus the change of the residual when each element of the true topology is flipped: the identifiability check) and
+"none" (no decoding and no refinement: every element on its own, p > 0.5 or the most probable feeder / phase).
 Output: <FM_WORK>/results/<scenario>/<network>/<variant>/<use case>_<part>.pkl, a list with one dict per case:
   case, group, metrics of the decoded topology (*_dec) and of the refined one, and per element (in the order of the
   candidate list): t true state, d register state (-1 = not recorded), p probability, s_dec, s refined state.
@@ -50,6 +51,11 @@ def settings(v):
     return (None, s["tau"], s.get("pmax"), bool(s.get("oracle")))
 
 
+def threshold(v):
+    """True for the variant without steps 3 and 4 (experiment I)."""
+    return bool(C.VARIANTS[v].get("threshold"))
+
+
 # ------------------------------------------------------------------ use case 1: LV lines
 def run_dso1(cases, P, meta, var):
     import networkx as nx
@@ -63,10 +69,15 @@ def run_dso1(cases, P, meta, var):
         c = Cx[cs]; edges = meta[cs]["edges"]; p = P[cs]; L.MASK = c.get("mask")
         te = {frozenset(e) for e in c["tg"].edges()}; de = {frozenset(e) for e in c["doc"].edges()}
         unk = np.isclose(GR[cs]["xe"][GR[cs]["tk"] >= 0][:, 5], 0.5)
-        Gd = L.decode(c["nodes"], c["fixed"], edges, p)
-        start = nx.Graph(c["tg"]) if oracle else Gd
         t0 = time.time()
-        Gr = F.refine(start, set(edges), c, p=None if oracle else dict(zip(edges, p)), min_gain=mg, max_iter=1000)
+        if threshold(var):                              # no decoding, no refinement: the lines with p > 0.5
+            Gd = nx.Graph(); Gd.add_nodes_from(c["nodes"]); Gd.add_edges_from(c["fixed"])
+            Gd.add_edges_from(e for e, q in zip(edges, p) if q > 0.5)
+            Gr = Gd
+        else:
+            Gd = L.decode(c["nodes"], c["fixed"], edges, p)
+            start = nx.Graph(c["tg"]) if oracle else Gd
+            Gr = F.refine(start, set(edges), c, p=None if oracle else dict(zip(edges, p)), min_gain=mg, max_iter=1000)
         vec = lambda G: np.array([int(frozenset(e) in {frozenset(x) for x in G.edges()}) for e in edges])
         avail = te & ({frozenset(e) for e in edges} | {frozenset(e) for e in c["fixed"]})
         r = dict(case=cs, group=meta[cs]["group"], acc_dec=F.share(Gd, c["tg"]), acc=F.share(Gr, c["tg"]),
@@ -114,7 +125,7 @@ def assign_rows(cases, P, Mfun, refine, var, extra=None):
         dec = Mx.argmax(1)
         free = np.ones(len(dec), bool) if gate is None else Mx.max(1) < gate[1]
         t0 = time.time()
-        s, moves = refine(ctx, truth.copy() if oracle else dec, free, mg)
+        s, moves = (dec.copy(), 0) if threshold(var) else refine(ctx, truth.copy() if oracle else dec, free, mg)
         K = Mx.shape[1]
         oh = lambda lab: (np.asarray(lab)[:, None] == np.arange(K)[None, :]).astype(int).ravel()
         dd = np.where(np.asarray(doc)[:, None] < 0, -1, oh(doc).reshape(-1, K)).ravel()
@@ -198,6 +209,8 @@ def run_dso4(cases, P, meta, var):
         nodes, Vm, _, Pm, Qm = Mv.augment(info, nodes, Vn.values, None, Pm, Qm)
         cand = meta[cs]["cand"]; p = P[cs][: len(cand)]
         dec = Mv.decode(info, nodes, p, cand)
+        if threshold(var):                              # no decoding: each ring line on its own
+            dec = np.asarray(dec).copy(); dec[cand] = (np.asarray(p) > 0.5).astype(dec.dtype)
         truth, doc = np.asarray(cx["truth"]), np.asarray(cx["doc"])
         free = set(cand) if gate is None else {k for k, q in zip(cand, p) if gate[0] < q < gate[1]}
         orig = Mv.swap_gains
@@ -209,8 +222,8 @@ def run_dso4(cases, P, meta, var):
         t0 = time.time()
         try:
             start = truth.copy() if oracle else np.asarray(dec)
-            s = Mv.greedy_exchange(nodes, info, start, Pm, Qm, Vm, None, adaptive=True, min_gain=mg,
-                                   max_iter=6 if gate is not None else 1000)
+            s = start.copy() if threshold(var) else Mv.greedy_exchange(
+                nodes, info, start, Pm, Qm, Vm, None, adaptive=True, min_gain=mg, max_iter=6 if gate is not None else 1000)
         finally:
             Mv.swap_gains = orig
         s = np.asarray(s); md, mr = FMV.metrics(np.asarray(dec), truth, doc), FMV.metrics(s, truth, doc)
@@ -232,13 +245,17 @@ def tso_rows(cases, P, meta, var, load_case):
     out = []
     for cs in cases:
         c = load_case(meta[cs]["n"]); p = P[cs]
-        dec = PLf.decode(p); truth, doc = np.asarray(c["truth"]), np.asarray(c["doc"])
+        truth, doc = np.asarray(c["truth"]), np.asarray(c["doc"])
         sub = slice(None, None, 3); va = None if c.get("Va") is None else c["Va"][sub]
         t0 = time.time()
-        start = truth.copy() if oracle else dec
-        s = Fa.refine(start, c["S"][sub], c["Vm"][sub], p=None if oracle else p,
-                      gate=gate if gate else (-1.0, 2.0), top=0, Va=va, min_gain=mg, max_iter=6 if gate else 1000)
-        last = dict(Fa.refine.last); s = np.asarray(s)
+        if threshold(var):                              # no decoding, no refinement: the branches with p > 0.5
+            dec = (np.asarray(p) > 0.5).astype(int); s = dec.copy(); last = dict(moves=0, limit=0)
+        else:
+            dec = PLf.decode(p)
+            start = truth.copy() if oracle else dec
+            s = Fa.refine(start, c["S"][sub], c["Vm"][sub], p=None if oracle else p,
+                          gate=gate if gate else (-1.0, 2.0), top=0, Va=va, min_gain=mg, max_iter=6 if gate else 1000)
+            last = dict(Fa.refine.last); s = np.asarray(s)
         unk = np.isclose(GR[cs]["xe"][:, 5], 0.5)
         r = dict(case=cs, group=meta[cs]["group"], seconds=time.time() - t0, moves=last["moves"], limit=last["limit"],
                  t=truth, d=np.where(unk, -1, doc), p=p, s_dec=np.asarray(dec), s=s)
@@ -268,7 +285,7 @@ def run_tso4(cases, P, meta, var):
 
 # ------------------------------------------------------------------ main
 if __name__ == "__main__":
-    spec = C.TRAIN[A.network]
+    spec = C.NETS[A.network]
     GALL, MALL = MD.load_graphs({UC: A.scenario}, spec.get("mask"))
     GR = {k[1]: g for k, g in GALL.items()}; META = {k[1]: m for k, m in MALL.items()}
     allc = sorted(GR); mine = [cs for i, cs in enumerate(allc) if i % C.PARTS[UC] == A.part]

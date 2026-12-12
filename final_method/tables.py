@@ -65,7 +65,7 @@ def baseline(s, uc):
                 rows.append(dict(case=cs, register=(np.array(r["doc"]) == t).mean(),
                                  vdst=(np.array(r["variance_distance_spanning_tree"]) == t).mean(),
                                  cm=(np.array(r["combined"]) == t).mean()))
-            return pd.DataFrame(rows)
+            return pd.DataFrame(rows) if rows else None
     except (ValueError, FileNotFoundError, KeyError):
         return None
 
@@ -189,8 +189,14 @@ def table_D():
                      cm=100 * b.cm.mean() if b is not None else np.nan, main_scenario=acc(ref) if ref else np.nan)
             if "ceiling" in f:
                 r["ceiling"] = 100 * f.ceiling.mean()
+            own = frame(results(s, f"own_{s}", "final", uc))
+            if len(own):                                   # network trained on the same kind of register
+                r.update(trained_same_register=100 * own.acc.mean(), exact_trained_same_register=100 * own.exact.mean(),
+                         decoded=100 * f.acc_dec.mean(), decoded_trained_same_register=100 * own.acc_dec.mean())
             rows.append(r)
-    show("D_incomplete_register", pd.DataFrame(rows), "ceiling: the best accuracy the candidate list allows.")
+    show("D_incomplete_register", pd.DataFrame(rows), "ceiling: the best accuracy the candidate list allows; shared is "
+         "trained on the main scenario, trained_same_register on the same kind of register as the test; decoded: before "
+         "the refinement.")
 
 
 def table_E():
@@ -253,8 +259,53 @@ def table_G():
     show("G_sensitivity", pd.DataFrame(rows), "Accuracy (%) of the method with one setting changed.")
 
 
+def table_H():
+    rows = []
+    for uc in C.FEWSHOT_UCS:
+        full = frame(results("base", "shared", "final", uc)); b = baseline("base", uc)
+        for pct in C.FEWSHOT_PCT:
+            fs, fx = frame(results("base", f"fs_{uc}_{pct}", "final", uc)), frame(results("base", f"fsx_{uc}_{pct}", "final", uc))
+            if not len(fs) and not len(fx):
+                continue
+            r = dict(use_case=NAMES[uc], training_cases=f"{pct}%",
+                     register=100 * b.register.mean() if b is not None else np.nan,
+                     from_scratch=100 * fx.acc.mean() if len(fx) else np.nan,
+                     exact_from_scratch=100 * fx.exact.mean() if len(fx) else np.nan,
+                     fine_tuned=100 * fs.acc.mean() if len(fs) else np.nan,
+                     exact_fine_tuned=100 * fs.exact.mean() if len(fs) else np.nan,
+                     all_cases_shared=100 * full.acc.mean() if len(full) else np.nan)
+            if len(fs) and len(fx):
+                m = fs.merge(fx[["case", "acc"]], on="case", suffixes=("", "_x"))
+                r["fine_tuned_minus_scratch"] = paired(m.acc, m.acc_x)
+            rows.append(r)
+    show("H_new_use_case_few_cases", pd.DataFrame(rows), "A use case added with few training cases: the network trained "
+         "on the other five use cases and fine-tuned, against the same cases from scratch (same seeds, same test cases); "
+         "all_cases_shared: the shared network trained on every case.")
+
+
+def table_I():
+    rows = []
+    for uc in C.UCS:
+        sh, sn, rw = (frame(results("base", n, v, uc)) for n, v in (("shared", "final"), ("shared", "none"), ("raw", "none")))
+        b = baseline("base", uc)
+        r = dict(use_case=NAMES[uc])
+        if b is not None:
+            r.update(register=100 * b.register.mean(), vdst=100 * b.vdst.mean(), cm=100 * b.cm.mean())
+        for f, lab in ((rw, "end_to_end_raw"), (sn, "method_inputs_no_steps_3_4"), (sh, "method")):
+            if len(f):
+                r[lab] = 100 * f.acc.mean(); r[f"exact_{lab}"] = 100 * f.exact.mean()
+        if len(sh) and len(rw):
+            m = sh.merge(rw[["case", "acc"]], on="case", suffixes=("", "_raw"))
+            r["method_minus_raw"] = paired(m.acc, m.acc_raw)
+        rows.append(r)
+    show("I_end_to_end_baseline", pd.DataFrame(rows), "end_to_end_raw: the same network on the register, the "
+         "spread / mean of V, P, Q, voltage correlations and line data (no variance distance, spanning-tree or residual "
+         "inputs), every element on its own; method_inputs_no_steps_3_4: the method's network without decoding and "
+         "refinement; method: the full method.")
+
+
 if __name__ == "__main__":
-    for t in (table_A, table_B, table_C, table_D, table_E, table_F, table_G):
+    for t in (table_A, table_B, table_C, table_D, table_E, table_F, table_G, table_H, table_I):
         try:
             t()
         except Exception as ex:                          # a table with missing inputs must not stop the others

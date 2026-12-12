@@ -30,6 +30,13 @@ for _k, _v in C.GNN.items():
 PHYS_COLS = {"dso1": [3], "dso4": [3], "tso1": [3], "tso4": [3],      # Delta J_e
              "dso2": [2],                                             # power-balance gain
              "dso3": [4, 5]}                                          # phase residual and its rank
+# inputs computed from the physics of the method (ablation "raw", experiment I): variance distance, its rank, the
+# spanning-tree flag and Delta J (and the same three of the angles in transmission), the power-balance gain, the phase
+# residual; plus the node input "spread of the voltage difference to the root" (column 1 of node_row). What stays: the
+# register state, the spread / mean of V, P, Q per bus, voltage correlations, line data, degree, root flag.
+RAW_COLS = {"dso1": [0, 1, 2, 3], "dso4": [0, 1, 2, 3], "tso1": [0, 1, 2, 3, 7, 8, 9], "tso4": [0, 1, 2, 3, 7, 8, 9],
+            "dso2": [2], "dso3": [4, 5]}
+RAW_NODE_COLS = [1]
 LABEL_EDGE_TYPE = {"dso1": 0, "dso2": 1, "dso3": 3, "dso4": 0, "tso1": 0, "tso4": 0}
 
 
@@ -42,11 +49,13 @@ def load_graphs(spec, mask=None):
             sys.exit(f"missing {path}: run  python data.py {s} {uc}")
         d = pickle.load(open(path, "rb"))
         for cs, g in d["graphs"].items():
-            if mask == "phys":
+            if mask in ("phys", "raw"):
                 g = dict(g); xe = g["xe"].copy()
                 rows = g["et"] == LABEL_EDGE_TYPE[uc]
-                xe[np.ix_(rows, PHYS_COLS[uc])] = 0.0
+                xe[np.ix_(rows, (PHYS_COLS if mask == "phys" else RAW_COLS)[uc])] = 0.0
                 g["xe"] = xe
+                if mask == "raw":
+                    xn = g["xn"].copy(); xn[:, RAW_NODE_COLS] = 0.0; g["xn"] = xn
             G[(uc, cs)] = g; M[(uc, cs)] = d["meta"][cs]
     return G, M
 
@@ -62,16 +71,20 @@ def _tensors(g, st):
             torch.tensor(g["tk"], dtype=torch.long), torch.tensor(g["y"], dtype=torch.float32))
 
 
-def fit(train_graphs, val_graphs, seed, threads=2):
-    """Same training as exp_multitask_ext.train_predict; returns (state_dict, input statistics, kept epoch)."""
+def fit(train_graphs, val_graphs, seed, threads=2, init=None):
+    """Same training as exp_multitask_ext.train_predict; returns (state_dict, input statistics, kept epoch).
+    init: a saved network (dict state, stats) to start from (fine-tuning, experiment H); its input statistics are kept."""
     import torch
     torch.manual_seed(seed); torch.set_num_threads(threads)
-    XN = np.concatenate([g["xn"] for g in train_graphs])
-    st = dict(mn=XN.mean(0), sn=XN.std(0) + 1e-9, edge={}, n_in=XN.shape[1])
-    for t in range(DM.N_EDGE_TYPES):
-        rows = [g["xe"][g["et"] == t] for g in train_graphs]
-        A = np.concatenate(rows) if sum(len(r) for r in rows) else np.zeros((1, DM.NE))
-        st["edge"][t] = (A.mean(0), A.std(0) + 1e-9)
+    if init is not None:
+        st = init["stats"]
+    else:
+        XN = np.concatenate([g["xn"] for g in train_graphs])
+        st = dict(mn=XN.mean(0), sn=XN.std(0) + 1e-9, edge={}, n_in=XN.shape[1])
+        for t in range(DM.N_EDGE_TYPES):
+            rows = [g["xe"][g["et"] == t] for g in train_graphs]
+            A = np.concatenate(rows) if sum(len(r) for r in rows) else np.zeros((1, DM.NE))
+            st["edge"][t] = (A.mean(0), A.std(0) + 1e-9)
     tr = [_tensors(g, st) for g in train_graphs]
     va = [_tensors(g, st) for g in val_graphs] if val_graphs else []
 
@@ -85,6 +98,8 @@ def fit(train_graphs, val_graphs, seed, threads=2):
                 torch.cat(out[5]))
 
     model = DM.build_model(st["n_in"])
+    if init is not None:
+        model.load_state_dict(init["state"])
     opt = torch.optim.Adam(model.parameters(), lr=DM.LR, weight_decay=1e-4)
     bce = torch.nn.functional.binary_cross_entropy_with_logits
     rng = np.random.default_rng(seed)

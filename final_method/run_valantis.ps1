@@ -1,4 +1,4 @@
-# Valantis's share of the experiments (config.SPLIT: B, D, F), on the laptop, every stage one after the other.
+# Valantis's share of the experiments (config.SPLIT: B, D, F, H, I), on the laptop, every stage one after the other.
 # Run in PowerShell from final_method\ :   .\run_valantis.ps1
 # (if scripts are blocked:  powershell -ExecutionPolicy Bypass -File .\run_valantis.ps1)
 # The existing work folder is reused: the LV month, the MV configurations and the Far West power flows that are

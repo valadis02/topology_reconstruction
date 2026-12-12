@@ -21,11 +21,11 @@ and every table compares only results of the same side (config.SPLIT).
 
 | | Experiments | Command | Jobs (data / train / eval) |
 |---|---|---|---|
-| **Dong**, DelftBlue | **A** main results and ablations, **C** meter accuracy, **E** partial metering, **G** sensitivity | `bash delftblue/submit_all.sh A` (pilot), then `bash delftblue/submit_all.sh` | 35 / 72 / 384 |
-| **Valantis**, laptop | **B** error rate, **D** incomplete register, **F** identifiability | `.\run_valantis.ps1` (PowerShell, in `final_method\`) | 23 / 12 / 139 |
+| **Dong**, DelftBlue | **A** main results and ablations, **C** meter accuracy, **E** partial metering, **G** sensitivity | `bash delftblue/submit_all.sh A` (pilot), then `bash delftblue/submit_all.sh` | 35 / 72 / 417 |
+| **Valantis**, laptop | **B** error rate, **D** incomplete register, **F** identifiability, **H** new use case with few cases, **I** end-to-end baseline | `.\run_valantis.ps1` (PowerShell, in `final_method\`) | 23 / 36 / 308 |
 
 Both run the same commit of the code. The reference (register 80% correct) is computed on both sides, so the 80% value
-of the tables B, D, F can differ slightly from Table A (two trainings of the same network); each table compares with
+of the tables B, D, F, H, I can differ slightly from Table A (two trainings of the same network); each table compares with
 its own reference.
 
 ## Experiments (`config.py`)
@@ -35,10 +35,12 @@ its own reference.
 | **A** | Main results and ablations: register, VDST, combined method (random forest), single-task networks, shared network (decoded only / original refinement / final refinement), shared network without the residual inputs, shared network trained on DSO only; register corrections, inspection ranking, calibration, run times | base | shared, nophys, dso_only, st_dso1 … st_tso4 |
 | **B** | Register 70 / 80 / 90% correct (network trained at 80%; and trained at 70% for 70%) | err70, err90 | own_err70 |
 | **C** | Meter accuracy: voltage class 0.2 and 1.0, P and Q 2% | sigv02, sigv10, sigpq2 | – |
-| **D** | Incomplete register: 30% of the states not recorded; candidate list lacking half of the omitted real lines (with the ceiling it allows); realistic register (spare cables, wrong lengths) | unk30, miss50, realistic | – |
+| **D** | Incomplete register: 30% of the states not recorded; candidate list lacking half of the omitted real lines (with the ceiling it allows); realistic register (spare cables, wrong lengths) | unk30, miss50, realistic | own_realistic (spare cables and wrong lengths, as the test) |
 | **E** | Partial metering: LV customers only (no junction meters), 75% and 50% metered (LV, MV, TSO); network trained on full metering and on the same metering | meter_cust, meter75, meter50 | own_meter_* |
 | **F** | Identifiability: refinement started from the true topology; share of elements whose flip changes the residual by less than τ | base | – |
 | **G** | Sensitivity: τ ∈ {0, 10⁻⁴, 10⁻³, 10⁻²}; TSO bound ∈ {0.95, 0.99, 0.999, none}; smoothing window of the variance distance | base, dwin1, dwin30 | – |
+| **H** | A new use case with few training cases (LV lines; misplaced transmission outage): the network trained on the other five use cases (`pre_<uc>`) fine-tuned on 10% / 25% of the use case's training cases (`fs_<uc>_<pct>`), against the same cases from scratch (`fsx_<uc>_<pct>`); `train.py fewshot_<uc>` trains all three | base | fewshot_dso1, fewshot_tso4 |
+| **I** | End-to-end baseline: the same network on the register, the spread / mean of V, P, Q, voltage correlations and line data only (no variance distance, spanning-tree or residual inputs, `model.RAW_COLS`), every element on its own (variant `none`: no decoding, no refinement); also the method's network without steps 3–4 | base | raw |
 
 The networks are always evaluated leave-one-group-out: the network that scores a case never saw its LV feeder, its MV
 configuration group or its transmission configuration group (round r of `train.py`).
