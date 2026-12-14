@@ -286,22 +286,28 @@ def table_H():
 def table_I():
     rows = []
     for uc in C.UCS:
-        sh, sn, rw = (frame(results("base", n, v, uc)) for n, v in (("shared", "final"), ("shared", "none"), ("raw", "none")))
+        sh, sn, rw, rf = (frame(results("base", n, v, uc)) for n, v in
+                          (("shared", "final"), ("shared", "none"), ("raw", "none"), ("raw", "final")))
         b = baseline("base", uc)
         r = dict(use_case=NAMES[uc])
         if b is not None:
             r.update(register=100 * b.register.mean(), vdst=100 * b.vdst.mean(), cm=100 * b.cm.mean())
-        for f, lab in ((rw, "end_to_end_raw"), (sn, "method_inputs_no_steps_3_4"), (sh, "method")):
+        for f, lab in ((rw, "end_to_end_raw"), (sn, "method_inputs_no_steps_3_4"), (rf, "raw_inputs_with_steps_3_4"),
+                       (sh, "method")):
             if len(f):
                 r[lab] = 100 * f.acc.mean(); r[f"exact_{lab}"] = 100 * f.exact.mean()
         if len(sh) and len(rw):
             m = sh.merge(rw[["case", "acc"]], on="case", suffixes=("", "_raw"))
             r["method_minus_raw"] = paired(m.acc, m.acc_raw)
+        if len(sh) and len(rf):                            # what Step 1 adds within the full method
+            m = sh.merge(rf[["case", "acc"]], on="case", suffixes=("", "_rf"))
+            r["method_minus_raw_with_steps_3_4"] = paired(m.acc, m.acc_rf)
         rows.append(r)
     show("I_end_to_end_baseline", pd.DataFrame(rows), "end_to_end_raw: the same network on the register, the "
          "spread / mean of V, P, Q, voltage correlations and line data (no variance distance, spanning-tree or residual "
          "inputs), every element on its own; method_inputs_no_steps_3_4: the method's network without decoding and "
-         "refinement; method: the full method.")
+         "refinement; raw_inputs_with_steps_3_4: the end-to-end network followed by decoding and refinement (the method "
+         "without Step 1); method: the full method.")
 
 
 if __name__ == "__main__":

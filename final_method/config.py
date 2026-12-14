@@ -122,7 +122,8 @@ EVALS = {
     "H": [("base", "shared", ["final"], FEWSHOT_UCS)] +
          [("base", f"{k}_{uc}_{p}", ["final"], [uc]) for uc in FEWSHOT_UCS for p in FEWSHOT_PCT for k in ("fs", "fsx")],
     # I: end-to-end baseline (raw inputs, no steps 3-4) against the method, and the method's network without steps 3-4
-    "I": [("base", "shared", ["final", "none"], UCS), ("base", "raw", ["none"], UCS)],
+    # (raw with "final": the end-to-end network followed by Steps 3-4, i.e. the method without Step 1)
+    "I": [("base", "shared", ["final", "none"], UCS), ("base", "raw", ["none", "final"], UCS)],
 }
 # scenarios whose data each experiment needs, and networks it trains
 NEEDS = {
