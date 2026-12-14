@@ -150,7 +150,9 @@ def fig_tso():
          Line2D([], [], color=OFF, lw=0.8, ls=":", label="out of service, right"),
          Line2D([], [], color=BAD, lw=1.8, label="wrongly in service"),
          Line2D([], [], color=BAD, lw=1.8, ls=(0, (3, 2)), label="wrongly out of service"),
-         Line2D([], [], color=WEAK, lw=4, alpha=0.45, label=r"weakly identifiable ($|\Delta J| < \tau$)")]
+]
+    if weak.any():                                       # only when the case has weakly identifiable branches
+        h.append(Line2D([], [], color=WEAK, lw=4, alpha=0.45, label=r"weakly identifiable ($|\Delta J| < \tau$)"))
     fig.legend(handles=h, loc="lower center", ncol=3, frameon=False, fontsize=7)
     fig.tight_layout(rect=(0, 0.12, 1, 1))
     f = os.path.join(OUT, "fig_tso_example.pdf"); fig.savefig(f, bbox_inches="tight", pad_inches=0.03); plt.close(fig)
